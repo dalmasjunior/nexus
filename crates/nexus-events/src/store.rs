@@ -1,4 +1,4 @@
-//! In-memory append-only Event store for Milestone 1.
+//! In-memory append-only Event store for hot-path materialization.
 
 use crate::types::EventRecord;
 use nexus_core::{NexusError, NexusResult, StreamId};
@@ -20,6 +20,12 @@ impl EventStore {
         }
     }
 
+    /// Rebuilds an in-memory store from durable history.
+    #[must_use]
+    pub fn from_events(stream_id: StreamId, events: Vec<EventRecord>) -> Self {
+        Self { stream_id, events }
+    }
+
     /// Returns the stream identity.
     #[must_use]
     pub const fn stream_id(&self) -> StreamId {
@@ -38,10 +44,16 @@ impl EventStore {
         self.events.is_empty()
     }
 
+    /// Returns the current stream revision (last committed position).
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        u64::try_from(self.events.len()).expect("event count fits u64")
+    }
+
     /// Returns the next stream revision for an append.
     #[must_use]
     pub fn next_revision(&self) -> u64 {
-        u64::try_from(self.events.len()).expect("event count fits u64") + 1
+        self.revision() + 1
     }
 
     /// Appends an Event. Stream identity and revision must be consistent.
@@ -57,8 +69,19 @@ impl EventStore {
             if record.id.get() <= last.id.get() {
                 return Err(NexusError::Invariant("event ids must increase"));
             }
+            if record.commit_position <= last.commit_position {
+                return Err(NexusError::Invariant("commit positions must increase"));
+            }
         }
         self.events.push(record);
+        Ok(())
+    }
+
+    /// Appends a previously validated batch.
+    pub fn append_all(&mut self, records: Vec<EventRecord>) -> NexusResult<()> {
+        for record in records {
+            self.append(record)?;
+        }
         Ok(())
     }
 

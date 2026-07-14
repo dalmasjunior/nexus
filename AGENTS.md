@@ -25,6 +25,7 @@ crates/nexus-events
 crates/nexus-domain
 crates/nexus-runtime
 crates/nexus-protocol     # mensagens Client ↔ host
+crates/nexus-persistence  # journal durável (SQLite local)
 crates/nexus-testing
 crates/nexus-cli          # Client (não possui State)
 apps/living-world         # host autoritativo
@@ -79,10 +80,13 @@ cargo build --workspace
 - `RUST_LOG` — filtro do tracing
 - `NEXUS_BIND` — endereço listen do World host
 - `NEXUS_TICK_MS` — intervalo do ticker de World Time no host (`0` desliga)
+- `NEXUS_DATA_DIR` — diretório do journal durável (padrão `data/living-world`)
 
 ## Banco de dados
 
-Nenhum ainda. Persistência chega em milestones posteriores.
+SQLite local via `nexus-persistence` (`$NEXUS_DATA_DIR/events.sqlite`).
+
+Contrato: `nexus_events::EventJournal`. A arquitetura não depende de um produto de banco específico; PostgreSQL pode substituir o adapter depois.
 
 ## Integrações externas
 

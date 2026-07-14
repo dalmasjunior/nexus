@@ -1,8 +1,9 @@
-//! Authoritative Event payloads for Milestones 1–3.
+//! Authoritative Event payloads for Milestones 1–4.
 
 use nexus_core::{
     ActionId, BoundaryId, EntityId, EventId, ScheduleId, StreamId, WorldId, WorldTime,
 };
+use serde::{Deserialize, Serialize};
 
 /// Stable type name for [`DomainEvent::WorldCreated`].
 pub const EVENT_WORLD_CREATED: &str = "world.created";
@@ -21,8 +22,14 @@ pub const EVENT_SCHEDULE_VOIDED: &str = "schedule.voided";
 /// Stable type name for [`DomainEvent::WorldTimeAdvanced`].
 pub const EVENT_WORLD_TIME_ADVANCED: &str = "world.time_advanced";
 
+/// Payload schema version for Event envelopes.
+pub const EVENT_SCHEMA_VERSION: u32 = 1;
+/// Rule/version stamp recorded with each committed Event.
+pub const EVENT_RULE_VERSION: u32 = 1;
+
 /// Domain facts accepted by Resolution.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
 pub enum DomainEvent {
     /// A World with the initial playable topology was created.
     WorldCreated {
@@ -95,7 +102,7 @@ pub enum DomainEvent {
         /// Schedule identity.
         schedule_id: ScheduleId,
         /// Stable reason.
-        reason: &'static str,
+        reason: String,
     },
     /// World Time advanced independently of Client Actions.
     WorldTimeAdvanced {
@@ -124,7 +131,7 @@ impl DomainEvent {
 }
 
 /// Immutable Event record stored in an append-only stream.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventRecord {
     /// Event identity.
     pub id: EventId,
@@ -136,22 +143,33 @@ pub struct EventRecord {
     pub stream_id: StreamId,
     /// Monotonic position inside the stream.
     pub stream_revision: u64,
+    /// Global commit position assigned by the durable journal.
+    pub commit_position: u64,
     /// World Time at which the fact became true.
     pub world_time: WorldTime,
+    /// Wall-clock milliseconds when the Event was recorded.
+    pub recorded_at_ms: u64,
+    /// Payload schema version.
+    pub schema_version: u32,
+    /// Rule version active at commit time.
+    pub rule_version: u32,
     /// Domain payload.
     pub payload: DomainEvent,
 }
 
 impl EventRecord {
-    /// Creates an Event record.
+    /// Creates an Event record with current schema/rule versions.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: EventId,
         action_id: ActionId,
         world_id: WorldId,
         stream_id: StreamId,
         stream_revision: u64,
+        commit_position: u64,
         world_time: WorldTime,
+        recorded_at_ms: u64,
         payload: DomainEvent,
     ) -> Self {
         Self {
@@ -160,7 +178,11 @@ impl EventRecord {
             world_id,
             stream_id,
             stream_revision,
+            commit_position,
             world_time,
+            recorded_at_ms,
+            schema_version: EVENT_SCHEMA_VERSION,
+            rule_version: EVENT_RULE_VERSION,
             payload,
         }
     }

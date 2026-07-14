@@ -38,7 +38,9 @@ mod tests {
                 WorldId::new(1),
                 StreamId::new(1),
                 1,
+                1,
                 WorldTime::new(1),
+                0,
                 DomainEvent::WorldCreated {
                     world_id: WorldId::new(1),
                     name: "seed".into(),
@@ -52,7 +54,9 @@ mod tests {
                 WorldId::new(1),
                 StreamId::new(1),
                 2,
+                2,
                 WorldTime::new(2),
+                0,
                 DomainEvent::SaplingPlanted {
                     world_id: WorldId::new(1),
                     entity_id: EntityId::new(1),
@@ -68,7 +72,9 @@ mod tests {
                 WorldId::new(1),
                 StreamId::new(1),
                 3,
+                3,
                 WorldTime::new(5),
+                0,
                 DomainEvent::WorldTimeAdvanced {
                     world_id: WorldId::new(1),
                     to: WorldTime::new(5),
@@ -80,7 +86,9 @@ mod tests {
                 WorldId::new(1),
                 StreamId::new(1),
                 4,
+                4,
                 WorldTime::new(5),
+                0,
                 DomainEvent::SaplingMatured {
                     world_id: WorldId::new(1),
                     entity_id: EntityId::new(1),

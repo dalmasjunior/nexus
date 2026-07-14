@@ -19,6 +19,7 @@ fn main() {
         .init();
 
     let bind = env::var("NEXUS_BIND").unwrap_or_else(|_| DEFAULT_BIND.to_owned());
-    info!(%bind, "starting Living World host");
-    server::serve(&bind).expect("world server");
+    let data_dir = env::var("NEXUS_DATA_DIR").unwrap_or_else(|_| "data/living-world".into());
+    info!(%bind, %data_dir, "starting Living World host");
+    server::serve(&bind, &data_dir).expect("world server");
 }

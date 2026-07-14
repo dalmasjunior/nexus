@@ -10,7 +10,11 @@ rust-version.workspace = true
 nexus-core.workspace = true
 nexus-domain.workspace = true
 nexus-events.workspace = true
+nexus-persistence.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

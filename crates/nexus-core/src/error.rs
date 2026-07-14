@@ -27,4 +27,8 @@ pub enum NexusError {
     /// The Action conflicts with current Reality.
     #[error("conflict: {0}")]
     Conflict(&'static str),
+
+    /// Durable persistence failed.
+    #[error("persistence: {0}")]
+    Persistence(String),
 }

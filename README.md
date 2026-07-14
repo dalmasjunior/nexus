@@ -10,7 +10,7 @@ Living World is the first application on Nexus — the host process that keeps R
 
 ## Status
 
-Horizon I in progress through Milestone 3.
+Horizon I through Milestone 4.
 
 - World host exposes EARST only through the wire protocol
 - Terminal Client connects remotely (left stable for now)
@@ -18,6 +18,7 @@ Horizon I in progress through Milestone 3.
 - Movement Actions are validated by the runtime
 - World Time advances on the host without Clients (`NEXUS_TICK_MS`)
 - Saplings mature through scheduled reevaluation (not future facts)
+- Durable Event journal (SQLite) survives process stop/restart
 
 ## Architecture
 
@@ -29,6 +30,9 @@ living-world (World host)
         │
         ▼
 nexus-runtime (authoritative EARST)
+        │
+        ▼
+nexus-persistence (SQLite Event journal)
 ```
 
 ## Workspace
@@ -38,11 +42,12 @@ crates/nexus-core       identities, errors, conventions
 crates/nexus-events     immutable Events
 crates/nexus-domain     Actions, State, Reducers
 crates/nexus-runtime    Resolution / World loop
-crates/nexus-protocol   Client ↔ host wire messages
-crates/nexus-testing    test helpers
-crates/nexus-cli        terminal Client (`nexus`)
-apps/living-world       World host (`living-world`)
-docs/                   constitutional documentation
+crates/nexus-protocol      Client ↔ host wire messages
+crates/nexus-persistence   durable Event journal (SQLite)
+crates/nexus-testing       test helpers
+crates/nexus-cli           terminal Client (`nexus`)
+apps/living-world          World host (`living-world`)
+docs/                      constitutional documentation
 ```
 
 ## Requirements
@@ -80,6 +85,8 @@ The Client can disconnect. The host keeps the World.
 Bind address defaults to `127.0.0.1:7420`. Override with `NEXUS_BIND`.
 
 World Time ticks every `NEXUS_TICK_MS` milliseconds on the host (default `1000`; `0` disables).
+
+Durable history is stored under `NEXUS_DATA_DIR` (default `data/living-world/events.sqlite`). Stop and restart the host; the same World continues from committed Events.
 
 ## Quality gates
 

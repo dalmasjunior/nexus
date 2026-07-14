@@ -1,6 +1,8 @@
-//! EARST Resolution for Milestones 1–3.
+//! EARST Resolution for Milestones 1–4.
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use nexus_core::{
     ActionId, BoundaryId, EntityId, EventId, NexusResult, Revision, ScheduleId, StreamId, WorldId,
@@ -10,16 +12,19 @@ use nexus_domain::{
     Action, EntityKind, SAPLING_MATURATION_DELAY, ScheduleKind, WorldState, apply_event,
     rebuild_world,
 };
-use nexus_events::{DomainEvent, EventRecord, EventStore};
+use nexus_events::{
+    AppendBatch, DomainEvent, EventJournal, EventRecord, EventStore, PersistedActionOutcome,
+};
+use nexus_persistence::SqliteEventJournal;
 use tracing::{info, instrument};
 
 use crate::result::{AcceptedAction, ActionResult};
 
 /// In-process authoritative runtime for one World stream.
-#[derive(Debug)]
 pub struct Runtime {
     store: EventStore,
     state: Option<WorldState>,
+    journal: Option<SqliteEventJournal>,
     next_event_id: u64,
     next_world_id: u64,
     next_boundary_id: u64,
@@ -30,12 +35,13 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Creates an empty runtime with no World.
+    /// Creates an empty runtime with no World (memory-only journal).
     #[must_use]
     pub fn new() -> Self {
         Self {
             store: EventStore::new(StreamId::new(1)),
             state: None,
+            journal: None,
             next_event_id: 1,
             next_world_id: 1,
             next_boundary_id: 1,
@@ -44,6 +50,101 @@ impl Runtime {
             next_action_id: 1,
             action_results: HashMap::new(),
         }
+    }
+
+    /// Opens a durable Runtime from SQLite, reconstructing State when history exists.
+    pub fn open_sqlite(path: impl AsRef<Path>) -> NexusResult<Self> {
+        let journal = SqliteEventJournal::open(path)?;
+        Self::from_journal(journal)
+    }
+
+    /// Opens a durable Runtime, bootstrapping a playable World when the journal is empty.
+    pub fn open_or_bootstrap_sqlite(
+        path: impl AsRef<Path>,
+        world_name: &str,
+        entity_name: &str,
+    ) -> NexusResult<Self> {
+        let mut runtime = Self::open_sqlite(path)?;
+        if runtime.state.is_none() {
+            runtime.submit(Action::CreateWorld {
+                action_id: ActionId::new(1),
+                name: world_name.into(),
+            })?;
+            runtime.submit(Action::CreateEntity {
+                action_id: ActionId::new(2),
+                name: entity_name.into(),
+            })?;
+            runtime.submit(Action::PlantSapling {
+                action_id: ActionId::new(3),
+                name: "oak-sapling".into(),
+            })?;
+        }
+        Ok(runtime)
+    }
+
+    fn from_journal(journal: SqliteEventJournal) -> NexusResult<Self> {
+        let stream_id = StreamId::new(1);
+        let events = journal.read_stream(stream_id)?;
+        let state = if events.is_empty() {
+            None
+        } else {
+            Some(rebuild_world(&events)?)
+        };
+
+        let mut next_event_id = 1;
+        let mut next_world_id = 1;
+        let mut next_boundary_id = 1;
+        let mut next_entity_id = 1;
+        let mut next_schedule_id = 1;
+        let mut next_action_id = 1;
+        let mut action_results = HashMap::new();
+
+        for event in &events {
+            next_event_id = next_event_id.max(event.id.get() + 1);
+            next_action_id = next_action_id.max(event.action_id.get() + 1);
+            match &event.payload {
+                DomainEvent::WorldCreated {
+                    world_id,
+                    village_id,
+                    forest_id,
+                    ..
+                } => {
+                    next_world_id = next_world_id.max(world_id.get() + 1);
+                    next_boundary_id = next_boundary_id
+                        .max(village_id.get() + 1)
+                        .max(forest_id.get() + 1);
+                }
+                DomainEvent::EntityCreated { entity_id, .. }
+                | DomainEvent::SaplingPlanted { entity_id, .. } => {
+                    next_entity_id = next_entity_id.max(entity_id.get() + 1);
+                    if let DomainEvent::SaplingPlanted { schedule_id, .. } = &event.payload {
+                        next_schedule_id = next_schedule_id.max(schedule_id.get() + 1);
+                    }
+                }
+                _ => {}
+            }
+            if let Ok(Some(outcome)) = journal.resolve_action_outcome(event.action_id) {
+                action_results.insert(event.action_id, action_result_from_persisted(&outcome));
+            }
+        }
+
+        // Restore outcomes that may not appear as Event producers (rejections).
+        // Scan known Action IDs up to next_action_id is wasteful; instead reload
+        // outcomes referenced by Events already covered. Rejection-only Actions are
+        // restored lazily via journal on submit when missing from the map.
+
+        Ok(Self {
+            store: EventStore::from_events(stream_id, events),
+            state,
+            journal: Some(journal),
+            next_event_id,
+            next_world_id,
+            next_boundary_id,
+            next_entity_id,
+            next_schedule_id,
+            next_action_id,
+            action_results,
+        })
     }
 
     /// Boots a playable World with traveler, forest sapling, and maturation schedule.
@@ -120,11 +221,11 @@ impl Runtime {
     #[instrument(skip(self, action), fields(action_id = %action.action_id()))]
     pub fn submit(&mut self, action: Action) -> NexusResult<ActionResult> {
         let action_id = action.action_id();
-        if let Some(existing) = self.action_results.get(&action_id) {
+        if let Some(existing) = self.lookup_action_result(action_id)? {
             info!(%action_id, "duplicate action short-circuited");
             return Ok(match existing {
                 ActionResult::Accepted(accepted) | ActionResult::Duplicate(accepted) => {
-                    ActionResult::Duplicate(accepted.clone())
+                    ActionResult::Duplicate(accepted)
                 }
                 ActionResult::Rejected { reason } => ActionResult::Rejected { reason },
             });
@@ -137,6 +238,20 @@ impl Runtime {
         let result = self.resolve(action)?;
         self.action_results.insert(action_id, result.clone());
         Ok(result)
+    }
+
+    fn lookup_action_result(&mut self, action_id: ActionId) -> NexusResult<Option<ActionResult>> {
+        if let Some(existing) = self.action_results.get(&action_id) {
+            return Ok(Some(existing.clone()));
+        }
+        if let Some(journal) = &self.journal {
+            if let Some(outcome) = journal.resolve_action_outcome(action_id)? {
+                let result = action_result_from_persisted(&outcome);
+                self.action_results.insert(action_id, result.clone());
+                return Ok(Some(result));
+            }
+        }
+        Ok(None)
     }
 
     fn resolve(&mut self, action: Action) -> NexusResult<ActionResult> {
@@ -166,14 +281,10 @@ impl Runtime {
         name: String,
     ) -> NexusResult<ActionResult> {
         if name.trim().is_empty() {
-            return Ok(ActionResult::Rejected {
-                reason: "world name must not be empty",
-            });
+            return self.reject(action_id, "world name must not be empty");
         }
         if self.state.is_some() {
-            return Ok(ActionResult::Rejected {
-                reason: "world already exists",
-            });
+            return self.reject(action_id, "world already exists");
         }
 
         let world_id = WorldId::new(self.allocate_world_id());
@@ -195,19 +306,13 @@ impl Runtime {
         name: String,
     ) -> NexusResult<ActionResult> {
         if name.trim().is_empty() {
-            return Ok(ActionResult::Rejected {
-                reason: "entity name must not be empty",
-            });
+            return self.reject(action_id, "entity name must not be empty");
         }
         let Some(world) = self.state.as_ref() else {
-            return Ok(ActionResult::Rejected {
-                reason: "world does not exist",
-            });
+            return self.reject(action_id, "world does not exist");
         };
         let Some(village) = world.boundary_by_name("village") else {
-            return Ok(ActionResult::Rejected {
-                reason: "village boundary missing",
-            });
+            return self.reject(action_id, "village boundary missing");
         };
 
         let world_id = world.world_id();
@@ -231,39 +336,25 @@ impl Runtime {
         expected_revision: Revision,
     ) -> NexusResult<ActionResult> {
         let Some(world) = self.state.as_ref() else {
-            return Ok(ActionResult::Rejected {
-                reason: "world does not exist",
-            });
+            return self.reject(action_id, "world does not exist");
         };
         if world.revision != expected_revision {
-            return Ok(ActionResult::Rejected {
-                reason: "stale revision",
-            });
+            return self.reject(action_id, "stale revision");
         }
         let Some(entity) = world.entities.get(&entity_id) else {
-            return Ok(ActionResult::Rejected {
-                reason: "entity does not exist",
-            });
+            return self.reject(action_id, "entity does not exist");
         };
         if entity.kind != EntityKind::Traveler {
-            return Ok(ActionResult::Rejected {
-                reason: "entity cannot move",
-            });
+            return self.reject(action_id, "entity cannot move");
         }
         if !world.boundaries.contains_key(&to_boundary_id) {
-            return Ok(ActionResult::Rejected {
-                reason: "destination boundary does not exist",
-            });
+            return self.reject(action_id, "destination boundary does not exist");
         }
         if entity.boundary_id == to_boundary_id {
-            return Ok(ActionResult::Rejected {
-                reason: "entity already at destination",
-            });
+            return self.reject(action_id, "entity already at destination");
         }
         if !world.are_connected(entity.boundary_id, to_boundary_id) {
-            return Ok(ActionResult::Rejected {
-                reason: "boundaries are not connected",
-            });
+            return self.reject(action_id, "boundaries are not connected");
         }
 
         let world_id = world.world_id();
@@ -284,19 +375,13 @@ impl Runtime {
         name: String,
     ) -> NexusResult<ActionResult> {
         if name.trim().is_empty() {
-            return Ok(ActionResult::Rejected {
-                reason: "sapling name must not be empty",
-            });
+            return self.reject(action_id, "sapling name must not be empty");
         }
         let Some(world) = self.state.as_ref() else {
-            return Ok(ActionResult::Rejected {
-                reason: "world does not exist",
-            });
+            return self.reject(action_id, "world does not exist");
         };
         let Some(forest) = world.boundary_by_name("forest") else {
-            return Ok(ActionResult::Rejected {
-                reason: "forest boundary missing",
-            });
+            return self.reject(action_id, "forest boundary missing");
         };
 
         let world_id = world.world_id();
@@ -323,19 +408,13 @@ impl Runtime {
         entity_id: EntityId,
     ) -> NexusResult<ActionResult> {
         let Some(world) = self.state.as_ref() else {
-            return Ok(ActionResult::Rejected {
-                reason: "world does not exist",
-            });
+            return self.reject(action_id, "world does not exist");
         };
         let Some(entity) = world.entities.get(&entity_id) else {
-            return Ok(ActionResult::Rejected {
-                reason: "entity does not exist",
-            });
+            return self.reject(action_id, "entity does not exist");
         };
         if entity.kind != EntityKind::Sapling {
-            return Ok(ActionResult::Rejected {
-                reason: "entity is not a sapling",
-            });
+            return self.reject(action_id, "entity is not a sapling");
         }
 
         let world_id = world.world_id();
@@ -353,31 +432,41 @@ impl Runtime {
         target: WorldTime,
     ) -> NexusResult<ActionResult> {
         let Some(world) = self.state.as_ref() else {
-            return Ok(ActionResult::Rejected {
-                reason: "world does not exist",
-            });
+            return self.reject(action_id, "world does not exist");
         };
         if target <= world.clock.time {
-            return Ok(ActionResult::Rejected {
-                reason: "target time must be in the future",
-            });
+            return self.reject(action_id, "target time must be in the future");
         }
 
         let world_id = world.world_id();
+        let stream_id = self.store.stream_id();
+        let mut expected_revision = self.store.revision();
+        let mut working = self.state.clone();
+        let mut events = Vec::new();
+        let mut outcomes = Vec::new();
         let mut event_ids = Vec::new();
-        let advanced = self.commit_at(
+
+        let advance_event = self.build_record(
             action_id,
             world_id,
+            stream_id,
+            expected_revision + 1,
+            target,
             DomainEvent::WorldTimeAdvanced {
                 world_id,
                 to: target,
             },
-            target,
-        )?;
-        event_ids.extend(advanced.event_ids);
+        );
+        expected_revision += 1;
+        apply_event(&mut working, &advance_event)?;
+        event_ids.push(advance_event.id);
+        events.push(advance_event);
+        outcomes.push(PersistedActionOutcome::Accepted {
+            action_id,
+            event_ids: event_ids.clone(),
+        });
 
-        let due: Vec<_> = self
-            .state
+        let due: Vec<_> = working
             .as_ref()
             .expect("world after advance")
             .schedules
@@ -386,48 +475,56 @@ impl Runtime {
             .cloned()
             .collect();
 
+        let mut evaluation_results = Vec::new();
         for schedule in due {
-            let evaluation_action = self.next_action_id();
-            let payload = self.evaluate_schedule(world_id, &schedule);
-            let accepted = self.commit_at(evaluation_action, world_id, payload, target)?;
-            event_ids.extend(accepted.event_ids.iter().copied());
-            self.action_results
-                .insert(evaluation_action, ActionResult::Accepted(accepted));
+            let evaluation_action = ActionId::new(self.allocate_action_id());
+            let payload = evaluate_schedule(working.as_ref(), world_id, &schedule);
+            let record = self.build_record(
+                evaluation_action,
+                world_id,
+                stream_id,
+                expected_revision + 1,
+                target,
+                payload,
+            );
+            expected_revision += 1;
+            apply_event(&mut working, &record)?;
+            let eval_event_id = record.id;
+            event_ids.push(eval_event_id);
+            events.push(record);
+            outcomes.push(PersistedActionOutcome::Accepted {
+                action_id: evaluation_action,
+                event_ids: vec![eval_event_id],
+            });
+            evaluation_results.push((
+                evaluation_action,
+                ActionResult::Accepted(AcceptedAction {
+                    event_ids: vec![eval_event_id],
+                }),
+            ));
         }
 
+        // Fix primary action outcome to include all event ids.
+        outcomes[0] = PersistedActionOutcome::Accepted {
+            action_id,
+            event_ids: event_ids.clone(),
+        };
+
+        self.persist_and_apply(events, outcomes, working)?;
+        for (evaluation_action, result) in evaluation_results {
+            self.action_results.insert(evaluation_action, result);
+        }
         Ok(ActionResult::Accepted(AcceptedAction { event_ids }))
     }
 
-    fn evaluate_schedule(
-        &self,
-        world_id: WorldId,
-        schedule: &nexus_domain::ScheduleRecord,
-    ) -> DomainEvent {
-        match schedule.kind {
-            ScheduleKind::MatureSapling { sapling_id } => {
-                let Some(world) = self.state.as_ref() else {
-                    return DomainEvent::ScheduleVoided {
-                        world_id,
-                        schedule_id: schedule.id,
-                        reason: "world missing",
-                    };
-                };
-                match world.entities.get(&sapling_id) {
-                    Some(entity) if entity.kind == EntityKind::Sapling => {
-                        DomainEvent::SaplingMatured {
-                            world_id,
-                            entity_id: sapling_id,
-                            schedule_id: schedule.id,
-                        }
-                    }
-                    _ => DomainEvent::ScheduleVoided {
-                        world_id,
-                        schedule_id: schedule.id,
-                        reason: "sapling no longer present",
-                    },
-                }
-            }
+    fn reject(&mut self, action_id: ActionId, reason: &'static str) -> NexusResult<ActionResult> {
+        if let Some(journal) = &mut self.journal {
+            journal.persist_action_outcome(&PersistedActionOutcome::Rejected {
+                action_id,
+                reason: reason.into(),
+            })?;
         }
+        Ok(ActionResult::rejected(reason))
     }
 
     fn commit(
@@ -447,26 +544,82 @@ impl Runtime {
         payload: DomainEvent,
         world_time: WorldTime,
     ) -> NexusResult<AcceptedAction> {
-        let event_id = EventId::new(self.allocate_event_id());
-        let record = EventRecord::new(
-            event_id,
+        let stream_id = self.store.stream_id();
+        let record = self.build_record(
             action_id,
             world_id,
-            self.store.stream_id(),
+            stream_id,
             self.store.next_revision(),
             world_time,
             payload,
         );
-
+        let event_id = record.id;
         let mut next_state = self.state.clone();
         apply_event(&mut next_state, &record)?;
-        self.store.append(record)?;
-        self.state = next_state;
-
+        self.persist_and_apply(
+            vec![record],
+            vec![PersistedActionOutcome::Accepted {
+                action_id,
+                event_ids: vec![event_id],
+            }],
+            next_state,
+        )?;
         info!(%event_id, %action_id, %world_time, "event committed");
         Ok(AcceptedAction {
             event_ids: vec![event_id],
         })
+    }
+
+    fn persist_and_apply(
+        &mut self,
+        events: Vec<EventRecord>,
+        outcomes: Vec<PersistedActionOutcome>,
+        next_state: Option<WorldState>,
+    ) -> NexusResult<()> {
+        let expected = self.store.revision();
+        let committed = if let Some(journal) = &mut self.journal {
+            journal.append_batch(AppendBatch {
+                events: events.clone(),
+                action_outcomes: outcomes,
+                expected_stream_revision: Some(expected),
+            })?
+        } else {
+            let mut assigned = events;
+            let mut position = expected;
+            for record in &mut assigned {
+                position += 1;
+                record.commit_position = position;
+                if record.recorded_at_ms == 0 {
+                    record.recorded_at_ms = now_ms();
+                }
+            }
+            assigned
+        };
+        self.store.append_all(committed)?;
+        self.state = next_state;
+        Ok(())
+    }
+
+    fn build_record(
+        &mut self,
+        action_id: ActionId,
+        world_id: WorldId,
+        stream_id: StreamId,
+        stream_revision: u64,
+        world_time: WorldTime,
+        payload: DomainEvent,
+    ) -> EventRecord {
+        EventRecord::new(
+            EventId::new(self.allocate_event_id()),
+            action_id,
+            world_id,
+            stream_id,
+            stream_revision,
+            0,
+            world_time,
+            now_ms(),
+            payload,
+        )
     }
 
     fn next_event_time(&self) -> WorldTime {
@@ -478,6 +631,12 @@ impl Runtime {
     fn allocate_event_id(&mut self) -> u64 {
         let value = self.next_event_id;
         self.next_event_id += 1;
+        value
+    }
+
+    fn allocate_action_id(&mut self) -> u64 {
+        let value = self.next_action_id;
+        self.next_action_id += 1;
         value
     }
 
@@ -510,4 +669,55 @@ impl Default for Runtime {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn evaluate_schedule(
+    world: Option<&WorldState>,
+    world_id: WorldId,
+    schedule: &nexus_domain::ScheduleRecord,
+) -> DomainEvent {
+    match schedule.kind {
+        ScheduleKind::MatureSapling { sapling_id } => {
+            let Some(world) = world else {
+                return DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "world missing".into(),
+                };
+            };
+            match world.entities.get(&sapling_id) {
+                Some(entity) if entity.kind == EntityKind::Sapling => DomainEvent::SaplingMatured {
+                    world_id,
+                    entity_id: sapling_id,
+                    schedule_id: schedule.id,
+                },
+                _ => DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "sapling no longer present".into(),
+                },
+            }
+        }
+    }
+}
+
+fn action_result_from_persisted(outcome: &PersistedActionOutcome) -> ActionResult {
+    match outcome {
+        PersistedActionOutcome::Accepted { event_ids, .. } => {
+            ActionResult::Accepted(AcceptedAction {
+                event_ids: event_ids.clone(),
+            })
+        }
+        PersistedActionOutcome::Rejected { reason, .. } => ActionResult::Rejected {
+            reason: reason.clone(),
+        },
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
 }

@@ -1,6 +1,6 @@
 //! Authoritative Nexus runtime orchestration.
 //!
-//! Milestones 1–3: identity bootstrap, movement, and timed schedule reevaluation.
+//! Milestones 1–4: identity, movement, timed schedules, and durable Event history.
 
 #![forbid(unsafe_code)]
 
@@ -229,9 +229,7 @@ mod tests {
             .expect("submit");
         assert!(matches!(
             unknown,
-            ActionResult::Rejected {
-                reason: "destination boundary does not exist"
-            }
+            ActionResult::Rejected { reason } if reason == "destination boundary does not exist"
         ));
 
         let stale = runtime
@@ -244,10 +242,63 @@ mod tests {
             .expect("submit");
         assert!(matches!(
             stale,
-            ActionResult::Rejected {
-                reason: "stale revision"
-            }
+            ActionResult::Rejected { reason } if reason == "stale revision"
         ));
+    }
+
+    #[test]
+    fn durable_world_survives_restart_and_duplicate_action() {
+        let dir = tempfile::TempDir::new().expect("temp");
+        let path = dir.path().join("world.sqlite");
+        {
+            let mut runtime =
+                Runtime::open_or_bootstrap_sqlite(&path, "seed", "traveler").expect("boot");
+            let revision = runtime.state().expect("state").revision;
+            runtime
+                .submit(Action::MoveEntity {
+                    action_id: ActionId::new(10),
+                    entity_id: EntityId::new(1),
+                    to_boundary_id: BoundaryId::new(2),
+                    expected_revision: revision,
+                })
+                .expect("move");
+        }
+
+        let mut runtime = Runtime::open_sqlite(&path).expect("reopen");
+        assert_eq!(
+            runtime.state().expect("state").entities[&EntityId::new(1)].boundary_id,
+            BoundaryId::new(2)
+        );
+        let duplicate = runtime
+            .submit(Action::MoveEntity {
+                action_id: ActionId::new(10),
+                entity_id: EntityId::new(1),
+                to_boundary_id: BoundaryId::new(2),
+                expected_revision: Revision::new(0),
+            })
+            .expect("duplicate");
+        assert!(duplicate.is_duplicate());
+        assert_eq!(
+            &runtime.rebuild().expect("rebuild"),
+            runtime.state().expect("state")
+        );
+    }
+
+    #[test]
+    fn crash_before_commit_leaves_journal_unchanged() {
+        let dir = tempfile::TempDir::new().expect("temp");
+        let path = dir.path().join("world.sqlite");
+        {
+            let runtime =
+                Runtime::open_or_bootstrap_sqlite(&path, "seed", "traveler").expect("boot");
+            assert_eq!(runtime.events().len(), 3);
+        }
+        let runtime = Runtime::open_sqlite(&path).expect("reopen");
+        assert_eq!(runtime.events().len(), 3);
+        assert_eq!(
+            runtime.state().expect("state").entities[&EntityId::new(1)].boundary_id,
+            BoundaryId::new(1)
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ members = [
     "crates/nexus-domain",
     "crates/nexus-runtime",
     "crates/nexus-protocol",
+    "crates/nexus-persistence",
     "crates/nexus-testing",
     "crates/nexus-cli",
     "apps/living-world",
@@ -16,6 +17,7 @@ default-members = [
     "crates/nexus-domain",
     "crates/nexus-runtime",
     "crates/nexus-protocol",
+    "crates/nexus-persistence",
     "crates/nexus-cli",
 ]
 
@@ -32,11 +34,13 @@ nexus-events = { path = "crates/nexus-events" }
 nexus-domain = { path = "crates/nexus-domain" }
 nexus-runtime = { path = "crates/nexus-runtime" }
 nexus-protocol = { path = "crates/nexus-protocol" }
+nexus-persistence = { path = "crates/nexus-persistence" }
 nexus-testing = { path = "crates/nexus-testing" }
 
 thiserror = "2"
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

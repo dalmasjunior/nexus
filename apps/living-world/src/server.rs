@@ -17,9 +17,11 @@ use nexus_protocol::{
 use nexus_runtime::{ActionResult, Runtime};
 use tracing::{info, warn};
 
-/// Boots a playable World and accepts Client connections forever.
-pub fn serve(bind: &str) -> std::io::Result<()> {
-    let runtime = Runtime::bootstrap_playable("living-world", "traveler")
+/// Boots or restores a durable playable World and accepts Client connections forever.
+pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
+    let journal_path = std::path::Path::new(data_dir).join("events.sqlite");
+    info!(path = %journal_path.display(), "opening durable event journal");
+    let runtime = Runtime::open_or_bootstrap_sqlite(&journal_path, "living-world", "traveler")
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     let state = Arc::new(Mutex::new(WorldHost {
         runtime,
@@ -249,9 +251,7 @@ fn submit_move(
     let outcome = match host.runtime.submit(action) {
         Ok(ActionResult::Accepted(_)) => ActionOutcome::Accepted,
         Ok(ActionResult::Duplicate(_)) => ActionOutcome::Duplicate,
-        Ok(ActionResult::Rejected { reason }) => ActionOutcome::Rejected {
-            reason: reason.into(),
-        },
+        Ok(ActionResult::Rejected { reason }) => ActionOutcome::Rejected { reason },
         Err(error) => ActionOutcome::Rejected {
             reason: error.to_string(),
         },

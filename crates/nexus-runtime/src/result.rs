@@ -19,7 +19,7 @@ pub enum ActionResult {
     /// Resolution rejected the Action without establishing a World fact.
     Rejected {
         /// Stable rejection reason.
-        reason: &'static str,
+        reason: String,
     },
 }
 
@@ -40,5 +40,13 @@ impl ActionResult {
     #[must_use]
     pub const fn is_rejected(&self) -> bool {
         matches!(self, Self::Rejected { .. })
+    }
+
+    /// Convenience constructor for rejection reasons.
+    #[must_use]
+    pub fn rejected(reason: impl Into<String>) -> Self {
+        Self::Rejected {
+            reason: reason.into(),
+        }
     }
 }

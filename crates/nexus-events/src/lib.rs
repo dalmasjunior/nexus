@@ -5,14 +5,16 @@
 
 #![forbid(unsafe_code)]
 
+mod journal;
 mod store;
 mod types;
 
+pub use journal::{AppendBatch, EventJournal, PersistedActionOutcome};
 pub use store::EventStore;
 pub use types::{
-    DomainEvent, EVENT_ENTITY_CREATED, EVENT_ENTITY_MOVED, EVENT_SAPLING_CUT,
-    EVENT_SAPLING_MATURED, EVENT_SAPLING_PLANTED, EVENT_SCHEDULE_VOIDED, EVENT_WORLD_CREATED,
-    EVENT_WORLD_TIME_ADVANCED, EventRecord,
+    DomainEvent, EVENT_ENTITY_CREATED, EVENT_ENTITY_MOVED, EVENT_RULE_VERSION, EVENT_SAPLING_CUT,
+    EVENT_SAPLING_MATURED, EVENT_SAPLING_PLANTED, EVENT_SCHEDULE_VOIDED, EVENT_SCHEMA_VERSION,
+    EVENT_WORLD_CREATED, EVENT_WORLD_TIME_ADVANCED, EventRecord,
 };
 
 /// Crate identity used by dependents to verify workspace linkage.
@@ -32,7 +34,9 @@ mod tests {
             WorldId::new(1),
             StreamId::new(1),
             1,
+            1,
             WorldTime::new(1),
+            0,
             DomainEvent::WorldCreated {
                 world_id: WorldId::new(1),
                 name: "seed".into(),
@@ -44,5 +48,29 @@ mod tests {
         assert_eq!(store.len(), 1);
         assert_eq!(store.events()[0].type_name(), EVENT_WORLD_CREATED);
         assert_eq!(CRATE_NAME, "nexus-events");
+    }
+
+    #[test]
+    fn event_schema_round_trip() {
+        let record = EventRecord::new(
+            EventId::new(2),
+            ActionId::new(2),
+            WorldId::new(1),
+            StreamId::new(1),
+            2,
+            2,
+            WorldTime::new(2),
+            123,
+            DomainEvent::ScheduleVoided {
+                world_id: WorldId::new(1),
+                schedule_id: nexus_core::ScheduleId::new(1),
+                reason: "sapling no longer present".into(),
+            },
+        );
+        let json = serde_json::to_string(&record).expect("serialize");
+        let decoded: EventRecord = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, record);
+        assert_eq!(decoded.schema_version, EVENT_SCHEMA_VERSION);
+        assert_eq!(decoded.rule_version, EVENT_RULE_VERSION);
     }
 }

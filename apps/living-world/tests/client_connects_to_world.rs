@@ -27,9 +27,14 @@ fn spawn_host() -> Host {
     let address = listener.local_addr().expect("addr").to_string();
     drop(listener);
 
+    let data_dir =
+        std::env::temp_dir().join(format!("nexus-living-world-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data_dir);
+
     let child = Command::new(env!("CARGO_BIN_EXE_living-world"))
         .env("NEXUS_BIND", &address)
         .env("NEXUS_TICK_MS", "0")
+        .env("NEXUS_DATA_DIR", &data_dir)
         .env("RUST_LOG", "error")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
