@@ -4,38 +4,84 @@
 
 Nexus is a runtime for persistent emergent worlds.
 
-It simulates authoritative Reality. Games, terminals, browsers, and AI agents are clients and observers built on top of it.
+It simulates authoritative Reality. Games, terminals, browsers, and AI agents are **Clients** that connect to a World host. Clients never own World State.
 
-Living World is the first application on Nexus — not the runtime itself.
+Living World is the first application on Nexus — the host process that keeps Reality alive.
 
 ## Status
 
-Milestone 0 — Repository and Engineering Foundation.
+Horizon I in progress through Milestone 3.
+
+- World host exposes EARST only through the wire protocol
+- Terminal Client connects remotely (left stable for now)
+- Topology: `village ↔ forest`
+- Movement Actions are validated by the runtime
+- World Time advances on the host without Clients (`NEXUS_TICK_MS`)
+- Saplings mature through scheduled reevaluation (not future facts)
+
+## Architecture
+
+```text
+nexus-cli (Client)
+        │  nexus-wire protocol (TCP JSON lines)
+        ▼
+living-world (World host)
+        │
+        ▼
+nexus-runtime (authoritative EARST)
+```
 
 ## Workspace
 
 ```text
-nexus/
-├── crates/
-│   ├── nexus-core/       # identities, errors, conventions
-│   ├── nexus-events/     # event scaffolding
-│   ├── nexus-domain/     # domain concepts
-│   ├── nexus-runtime/    # authoritative runtime orchestration
-│   ├── nexus-testing/    # shared test helpers
-│   └── nexus-cli/        # headless CLI (`nexus`)
-├── apps/
-│   └── living-world/     # Living World application stub
-├── docs/                 # constitutional and runtime documentation
-├── scripts/              # repository checks
-└── tests/                # workspace integration tests
+crates/nexus-core       identities, errors, conventions
+crates/nexus-events     immutable Events
+crates/nexus-domain     Actions, State, Reducers
+crates/nexus-runtime    Resolution / World loop
+crates/nexus-protocol   Client ↔ host wire messages
+crates/nexus-testing    test helpers
+crates/nexus-cli        terminal Client (`nexus`)
+apps/living-world       World host (`living-world`)
+docs/                   constitutional documentation
 ```
 
 ## Requirements
 
-- Rust 1.85+ (CI uses stable)
+- Rust 1.85+
 - `cargo`, `rustfmt`, `clippy`
 
-## Commands
+## Run a playable World
+
+Terminal 1 — start the World host:
+
+```bash
+cargo run -p living-world
+```
+
+Terminal 2 — connect a Client:
+
+```bash
+cargo run -p nexus-cli
+# or: cargo run -p nexus-cli -- 127.0.0.1:7420
+```
+
+### Client commands
+
+```text
+look
+go forest
+go village
+help
+quit
+```
+
+The Client can disconnect. The host keeps the World.
+
+Bind address defaults to `127.0.0.1:7420`. Override with `NEXUS_BIND`.
+
+World Time ticks every `NEXUS_TICK_MS` milliseconds on the host (default `1000`; `0` disables).
+
+## Quality gates
 
 ```bash
 cargo build --workspace
@@ -43,11 +89,9 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ./scripts/check-docs.sh
-cargo run -p nexus-cli
-cargo run -p living-world
 ```
 
-## Architecture
+## Architecture notes
 
 Authoritative execution follows EARST:
 
@@ -64,10 +108,8 @@ Start reading at [`docs/001_INDEX.md`](docs/001_INDEX.md).
 - Prefer the Rust standard library.
 - New third-party crates require justification and an ADR when structural.
 - No graphical, rendering, or game-engine dependencies in runtime crates.
-- Applications under `apps/` may grow independently; they must not invert runtime authority.
+- Clients must not gain direct access to Runtime State.
 
 ## Versioning
 
-Crates share the workspace version (`0.1.0` during Milestone 0).
-
-Semantic versioning applies once the runtime publishes a stable API surface.
+Crates share the workspace version (`0.1.0` during early milestones).

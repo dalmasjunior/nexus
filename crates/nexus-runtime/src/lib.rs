@@ -1,44 +1,17 @@
 //! Authoritative Nexus runtime orchestration.
 //!
-//! Milestone 0 only proves crate boundaries and a bootstrappable runtime handle.
-//! EARST execution arrives in Milestone 2.
+//! Milestones 1–3: identity bootstrap, movement, and timed schedule reevaluation.
 
 #![forbid(unsafe_code)]
 
-use nexus_core::{NexusError, NexusResult, WorldId};
-use nexus_domain::WorldDescriptor;
-use tracing::{info, instrument};
+mod resolution;
+mod result;
 
-/// Runtime handle for a single in-process Nexus World.
-#[derive(Debug)]
-pub struct Runtime {
-    world: WorldDescriptor,
-}
+pub use resolution::Runtime;
+pub use result::{AcceptedAction, ActionResult};
 
-impl Runtime {
-    /// Boots a minimal runtime around an existing World descriptor.
-    #[instrument(skip(world), fields(world_id = %world.id, world_name = %world.name))]
-    pub fn bootstrap(world: WorldDescriptor) -> NexusResult<Self> {
-        if world.name.trim().is_empty() {
-            return Err(NexusError::InvalidRequest("world name must not be empty"));
-        }
-
-        info!(crate = CRATE_NAME, "bootstrapping nexus runtime");
-        Ok(Self { world })
-    }
-
-    /// Returns the World identity owned by this runtime.
-    #[must_use]
-    pub const fn world_id(&self) -> WorldId {
-        self.world.id
-    }
-
-    /// Returns the World name.
-    #[must_use]
-    pub fn world_name(&self) -> &str {
-        &self.world.name
-    }
-}
+use nexus_core::NexusResult;
+use nexus_domain::{Action, WorldState};
 
 /// Crate identity used by dependents to verify workspace linkage.
 pub const CRATE_NAME: &str = "nexus-runtime";
@@ -54,26 +27,231 @@ pub fn linked_crates() -> [&'static str; 4] {
     ]
 }
 
+/// Submits an Action to a Runtime and returns the authoritative result.
+pub fn submit(runtime: &mut Runtime, action: Action) -> NexusResult<ActionResult> {
+    runtime.submit(action)
+}
+
+/// Rebuilds State from the Runtime Event history.
+pub fn rebuild(runtime: &Runtime) -> NexusResult<WorldState> {
+    runtime.rebuild()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_core::WorldId;
+    use nexus_core::{ActionId, BoundaryId, EntityId, Revision, WorldId, WorldTime};
+    use nexus_domain::{Action, EntityKind, SAPLING_MATURATION_DELAY};
+    use nexus_events::{
+        EVENT_ENTITY_CREATED, EVENT_ENTITY_MOVED, EVENT_SAPLING_MATURED, EVENT_SAPLING_PLANTED,
+        EVENT_SCHEDULE_VOIDED, EVENT_WORLD_CREATED, EVENT_WORLD_TIME_ADVANCED,
+    };
 
     #[test]
-    fn bootstrap_rejects_empty_name() {
-        let world = WorldDescriptor::new(WorldId::new(1), "   ");
-        let error = Runtime::bootstrap(world).expect_err("empty name must fail");
+    fn create_world_and_entity_through_actions() {
+        let mut runtime = Runtime::new();
+        assert!(
+            runtime
+                .submit(Action::CreateWorld {
+                    action_id: ActionId::new(1),
+                    name: "seed".into(),
+                })
+                .expect("world")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .submit(Action::CreateEntity {
+                    action_id: ActionId::new(2),
+                    name: "traveler".into(),
+                })
+                .expect("entity")
+                .is_accepted()
+        );
+        assert_eq!(runtime.world_id(), Some(WorldId::new(1)));
         assert_eq!(
-            error,
-            NexusError::InvalidRequest("world name must not be empty")
+            runtime
+                .events()
+                .iter()
+                .map(nexus_events::EventRecord::type_name)
+                .collect::<Vec<_>>(),
+            [EVENT_WORLD_CREATED, EVENT_ENTITY_CREATED]
         );
     }
 
     #[test]
-    fn bootstrap_succeeds_for_named_world() {
-        let world = WorldDescriptor::new(WorldId::new(1), "milestone-0");
-        let runtime = Runtime::bootstrap(world).expect("bootstrap");
-        assert_eq!(runtime.world_name(), "milestone-0");
+    fn valid_movement_updates_location_and_replays() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        let revision = runtime.state().expect("state").revision;
+        let moved = runtime
+            .submit(Action::MoveEntity {
+                action_id: ActionId::new(10),
+                entity_id: EntityId::new(1),
+                to_boundary_id: BoundaryId::new(2),
+                expected_revision: revision,
+            })
+            .expect("move");
+        assert!(moved.is_accepted());
+        assert_eq!(
+            runtime.state().expect("state").entities[&EntityId::new(1)].boundary_id,
+            BoundaryId::new(2)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_ENTITY_MOVED)
+        );
+        assert_eq!(
+            &runtime.rebuild().expect("rebuild"),
+            runtime.state().expect("state")
+        );
+    }
+
+    #[test]
+    fn sapling_matures_when_time_advances_without_client() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_SAPLING_PLANTED)
+        );
+        let sapling_id = EntityId::new(2);
+        assert_eq!(
+            runtime.state().expect("state").entities[&sapling_id].kind,
+            EntityKind::Sapling
+        );
+
+        let current = runtime.state().expect("state").clock.time;
+        let target = WorldTime::new(current.get() + SAPLING_MATURATION_DELAY);
+        let advanced = runtime
+            .submit(Action::AdvanceTime {
+                action_id: ActionId::new(20),
+                target,
+            })
+            .expect("advance");
+        assert!(advanced.is_accepted());
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_WORLD_TIME_ADVANCED)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_SAPLING_MATURED)
+        );
+        let state = runtime.state().expect("state");
+        assert_eq!(state.entities[&sapling_id].kind, EntityKind::Tree);
+        assert!(state.schedules.is_empty());
+        assert_eq!(&runtime.rebuild().expect("rebuild"), state);
+    }
+
+    #[test]
+    fn cutting_sapling_voids_schedule_on_reevaluation() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        let sapling_id = EntityId::new(2);
+        assert!(
+            runtime
+                .submit(Action::CutSapling {
+                    action_id: ActionId::new(21),
+                    entity_id: sapling_id,
+                })
+                .expect("cut")
+                .is_accepted()
+        );
+
+        let current = runtime.state().expect("state").clock.time;
+        let target = WorldTime::new(current.get() + SAPLING_MATURATION_DELAY);
+        runtime
+            .submit(Action::AdvanceTime {
+                action_id: ActionId::new(22),
+                target,
+            })
+            .expect("advance");
+
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_SCHEDULE_VOIDED)
+        );
+        let state = runtime.state().expect("state");
+        assert!(!state.entities.contains_key(&sapling_id));
+        assert!(state.schedules.is_empty());
+        assert_eq!(&runtime.rebuild().expect("rebuild"), state);
+    }
+
+    #[test]
+    fn duplicate_advance_does_not_reevaluate_schedules() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        let current = runtime.state().expect("state").clock.time;
+        let target = WorldTime::new(current.get() + SAPLING_MATURATION_DELAY);
+        let first = runtime
+            .submit(Action::AdvanceTime {
+                action_id: ActionId::new(30),
+                target,
+            })
+            .expect("first");
+        let second = runtime
+            .submit(Action::AdvanceTime {
+                action_id: ActionId::new(30),
+                target,
+            })
+            .expect("duplicate");
+        assert!(first.is_accepted());
+        assert!(second.is_duplicate());
+        assert_eq!(
+            runtime
+                .events()
+                .iter()
+                .filter(|event| event.type_name() == EVENT_SAPLING_MATURED)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn invalid_destination_and_stale_revision_are_rejected() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        let revision = runtime.state().expect("state").revision;
+
+        let unknown = runtime
+            .submit(Action::MoveEntity {
+                action_id: ActionId::new(40),
+                entity_id: EntityId::new(1),
+                to_boundary_id: BoundaryId::new(99),
+                expected_revision: revision,
+            })
+            .expect("submit");
+        assert!(matches!(
+            unknown,
+            ActionResult::Rejected {
+                reason: "destination boundary does not exist"
+            }
+        ));
+
+        let stale = runtime
+            .submit(Action::MoveEntity {
+                action_id: ActionId::new(41),
+                entity_id: EntityId::new(1),
+                to_boundary_id: BoundaryId::new(2),
+                expected_revision: Revision::new(0),
+            })
+            .expect("submit");
+        assert!(matches!(
+            stale,
+            ActionResult::Rejected {
+                reason: "stale revision"
+            }
+        ));
+    }
+
+    #[test]
+    fn linked_crates_remain_stable() {
         assert_eq!(
             linked_crates(),
             [

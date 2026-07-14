@@ -1,0 +1,173 @@
+//! Authoritative Event payloads for Milestones 1–3.
+
+use nexus_core::{
+    ActionId, BoundaryId, EntityId, EventId, ScheduleId, StreamId, WorldId, WorldTime,
+};
+
+/// Stable type name for [`DomainEvent::WorldCreated`].
+pub const EVENT_WORLD_CREATED: &str = "world.created";
+/// Stable type name for [`DomainEvent::EntityCreated`].
+pub const EVENT_ENTITY_CREATED: &str = "entity.created";
+/// Stable type name for [`DomainEvent::EntityMoved`].
+pub const EVENT_ENTITY_MOVED: &str = "entity.moved";
+/// Stable type name for [`DomainEvent::SaplingPlanted`].
+pub const EVENT_SAPLING_PLANTED: &str = "sapling.planted";
+/// Stable type name for [`DomainEvent::SaplingCut`].
+pub const EVENT_SAPLING_CUT: &str = "sapling.cut";
+/// Stable type name for [`DomainEvent::SaplingMatured`].
+pub const EVENT_SAPLING_MATURED: &str = "sapling.matured";
+/// Stable type name for [`DomainEvent::ScheduleVoided`].
+pub const EVENT_SCHEDULE_VOIDED: &str = "schedule.voided";
+/// Stable type name for [`DomainEvent::WorldTimeAdvanced`].
+pub const EVENT_WORLD_TIME_ADVANCED: &str = "world.time_advanced";
+
+/// Domain facts accepted by Resolution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DomainEvent {
+    /// A World with the initial playable topology was created.
+    WorldCreated {
+        /// World identity.
+        world_id: WorldId,
+        /// World name.
+        name: String,
+        /// Village Boundary.
+        village_id: BoundaryId,
+        /// Forest Boundary.
+        forest_id: BoundaryId,
+    },
+    /// An Entity was created inside a World Boundary.
+    EntityCreated {
+        /// World identity.
+        world_id: WorldId,
+        /// Entity identity.
+        entity_id: EntityId,
+        /// Entity name.
+        name: String,
+        /// Boundary where the Entity was created.
+        boundary_id: BoundaryId,
+    },
+    /// An Entity moved from one Boundary to another.
+    EntityMoved {
+        /// World identity.
+        world_id: WorldId,
+        /// Entity identity.
+        entity_id: EntityId,
+        /// Source Boundary.
+        from_boundary_id: BoundaryId,
+        /// Destination Boundary.
+        to_boundary_id: BoundaryId,
+    },
+    /// A sapling was planted and a maturation schedule was recorded.
+    SaplingPlanted {
+        /// World identity.
+        world_id: WorldId,
+        /// Sapling identity.
+        entity_id: EntityId,
+        /// Sapling name.
+        name: String,
+        /// Forest Boundary.
+        boundary_id: BoundaryId,
+        /// Schedule identity for maturation reevaluation.
+        schedule_id: ScheduleId,
+        /// Due World Time for reevaluation.
+        matures_at: WorldTime,
+    },
+    /// A sapling was cut before maturation.
+    SaplingCut {
+        /// World identity.
+        world_id: WorldId,
+        /// Sapling identity.
+        entity_id: EntityId,
+    },
+    /// A sapling matured into a tree after due reevaluation.
+    SaplingMatured {
+        /// World identity.
+        world_id: WorldId,
+        /// Entity identity.
+        entity_id: EntityId,
+        /// Completed schedule identity.
+        schedule_id: ScheduleId,
+    },
+    /// A due schedule produced no World change because Reality no longer matched.
+    ScheduleVoided {
+        /// World identity.
+        world_id: WorldId,
+        /// Schedule identity.
+        schedule_id: ScheduleId,
+        /// Stable reason.
+        reason: &'static str,
+    },
+    /// World Time advanced independently of Client Actions.
+    WorldTimeAdvanced {
+        /// World identity.
+        world_id: WorldId,
+        /// New World Time.
+        to: WorldTime,
+    },
+}
+
+impl DomainEvent {
+    /// Returns the stable Event type name.
+    #[must_use]
+    pub const fn type_name(&self) -> &'static str {
+        match self {
+            Self::WorldCreated { .. } => EVENT_WORLD_CREATED,
+            Self::EntityCreated { .. } => EVENT_ENTITY_CREATED,
+            Self::EntityMoved { .. } => EVENT_ENTITY_MOVED,
+            Self::SaplingPlanted { .. } => EVENT_SAPLING_PLANTED,
+            Self::SaplingCut { .. } => EVENT_SAPLING_CUT,
+            Self::SaplingMatured { .. } => EVENT_SAPLING_MATURED,
+            Self::ScheduleVoided { .. } => EVENT_SCHEDULE_VOIDED,
+            Self::WorldTimeAdvanced { .. } => EVENT_WORLD_TIME_ADVANCED,
+        }
+    }
+}
+
+/// Immutable Event record stored in an append-only stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventRecord {
+    /// Event identity.
+    pub id: EventId,
+    /// Action that caused this Event.
+    pub action_id: ActionId,
+    /// World scope.
+    pub world_id: WorldId,
+    /// Stream identity.
+    pub stream_id: StreamId,
+    /// Monotonic position inside the stream.
+    pub stream_revision: u64,
+    /// World Time at which the fact became true.
+    pub world_time: WorldTime,
+    /// Domain payload.
+    pub payload: DomainEvent,
+}
+
+impl EventRecord {
+    /// Creates an Event record.
+    #[must_use]
+    pub fn new(
+        id: EventId,
+        action_id: ActionId,
+        world_id: WorldId,
+        stream_id: StreamId,
+        stream_revision: u64,
+        world_time: WorldTime,
+        payload: DomainEvent,
+    ) -> Self {
+        Self {
+            id,
+            action_id,
+            world_id,
+            stream_id,
+            stream_revision,
+            world_time,
+            payload,
+        }
+    }
+
+    /// Returns the stable Event type name.
+    #[must_use]
+    pub const fn type_name(&self) -> &'static str {
+        self.payload.type_name()
+    }
+}

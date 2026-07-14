@@ -10,7 +10,9 @@ pub mod ids;
 pub mod result;
 
 pub use error::NexusError;
-pub use ids::{ActionId, EntityId, EventId, StreamId, WorldId};
+pub use ids::{
+    ActionId, BoundaryId, EntityId, EventId, Revision, ScheduleId, StreamId, WorldId, WorldTime,
+};
 pub use result::NexusResult;
 
 /// Crate identity used by dependents to verify workspace linkage.

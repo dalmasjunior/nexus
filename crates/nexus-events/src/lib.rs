@@ -1,36 +1,19 @@
-//! Event model scaffolding.
+//! Event model for Nexus.
 //!
-//! Events are immutable facts produced by accepted Resolution.
-//! This crate intentionally stays thin in Milestone 0.
+//! Events are immutable facts produced by accepted Resolution and consumed by
+//! Reducers to materialize State.
 
 #![forbid(unsafe_code)]
 
-use nexus_core::{EventId, WorldId};
+mod store;
+mod types;
 
-/// Placeholder event envelope used to prove crate boundaries.
-///
-/// Milestone 1+ will replace this with the authoritative Event model.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EventEnvelope {
-    /// Event identity.
-    pub id: EventId,
-    /// World scope.
-    pub world_id: WorldId,
-    /// Stable type name for the fact.
-    pub type_name: &'static str,
-}
-
-impl EventEnvelope {
-    /// Creates a new envelope.
-    #[must_use]
-    pub const fn new(id: EventId, world_id: WorldId, type_name: &'static str) -> Self {
-        Self {
-            id,
-            world_id,
-            type_name,
-        }
-    }
-}
+pub use store::EventStore;
+pub use types::{
+    DomainEvent, EVENT_ENTITY_CREATED, EVENT_ENTITY_MOVED, EVENT_SAPLING_CUT,
+    EVENT_SAPLING_MATURED, EVENT_SAPLING_PLANTED, EVENT_SCHEDULE_VOIDED, EVENT_WORLD_CREATED,
+    EVENT_WORLD_TIME_ADVANCED, EventRecord,
+};
 
 /// Crate identity used by dependents to verify workspace linkage.
 pub const CRATE_NAME: &str = "nexus-events";
@@ -38,12 +21,28 @@ pub const CRATE_NAME: &str = "nexus-events";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_core::{EventId, WorldId};
+    use nexus_core::{ActionId, BoundaryId, EventId, StreamId, WorldId, WorldTime};
 
     #[test]
-    fn envelope_retains_identity() {
-        let event = EventEnvelope::new(EventId::new(1), WorldId::new(1), "world.created");
-        assert_eq!(event.type_name, "world.created");
+    fn store_appends_and_iterates_in_order() {
+        let mut store = EventStore::new(StreamId::new(1));
+        let record = EventRecord::new(
+            EventId::new(1),
+            ActionId::new(1),
+            WorldId::new(1),
+            StreamId::new(1),
+            1,
+            WorldTime::new(1),
+            DomainEvent::WorldCreated {
+                world_id: WorldId::new(1),
+                name: "seed".into(),
+                village_id: BoundaryId::new(1),
+                forest_id: BoundaryId::new(2),
+            },
+        );
+        store.append(record).expect("append");
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.events()[0].type_name(), EVENT_WORLD_CREATED);
         assert_eq!(CRATE_NAME, "nexus-events");
     }
 }

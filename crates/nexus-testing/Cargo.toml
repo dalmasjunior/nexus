@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 nexus-core.workspace = true
 nexus-domain.workspace = true
+nexus-events.workspace = true
 nexus-runtime.workspace = true
 
 [lints]

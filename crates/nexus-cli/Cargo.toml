@@ -1,6 +1,6 @@
 [package]
 name = "nexus-cli"
-description = "Headless Nexus command-line entrypoint"
+description = "Headless Nexus Client — connects to an authoritative World host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,9 +11,7 @@ name = "nexus"
 path = "src/main.rs"
 
 [dependencies]
-nexus-core.workspace = true
-nexus-domain.workspace = true
-nexus-runtime.workspace = true
+nexus-protocol.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

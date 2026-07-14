@@ -2,29 +2,33 @@
 
 ## Visão geral
 
-Nexus é um runtime para mundos persistentes e emergentes. O produto é a Reality autoritativa; clientes e jogos são observadores.
+Nexus é um runtime para mundos persistentes e emergentes. O produto é a Reality autoritativa.
 
-Living World é a primeira aplicação em `apps/living-world`, não o núcleo do runtime.
+Clients observam e submetem intenções. O World host decide.
+
+Living World (`apps/living-world`) é o processo host. `nexus-cli` é um Client de terminal.
 
 ## Stack
 
 - Rust (edition 2024)
 - Cargo workspace
-- `tracing` / `thiserror`
-- Documentação normativa em `docs/`
+- `tracing` / `thiserror` / `serde_json`
+- Protocolo `nexus-wire` (TCP, JSON por linha)
+- Documentação em `docs/`
 - EARST canônico em `docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md`
 
 ## Estrutura do projeto
 
 ```text
-crates/nexus-core       identidades, erros, convenções
-crates/nexus-events     scaffolding de Events
-crates/nexus-domain     conceitos de domínio
-crates/nexus-runtime    orquestração autoritativa
-crates/nexus-testing    helpers de teste
-crates/nexus-cli        binário headless `nexus`
-apps/living-world       aplicação Living World
-docs/                   constituição e modelos
+crates/nexus-core
+crates/nexus-events
+crates/nexus-domain
+crates/nexus-runtime
+crates/nexus-protocol     # mensagens Client ↔ host
+crates/nexus-testing
+crates/nexus-cli          # Client (não possui State)
+apps/living-world         # host autoritativo
+docs/
 ```
 
 ## Como instalar
@@ -36,10 +40,19 @@ rustup component add rustfmt clippy
 
 ## Como executar localmente
 
+Terminal 1:
+
 ```bash
-cargo run -p nexus-cli
 cargo run -p living-world
 ```
+
+Terminal 2:
+
+```bash
+cargo run -p nexus-cli
+```
+
+Variável `NEXUS_BIND` controla o endereço do host (padrão `127.0.0.1:7420`).
 
 ## Como rodar testes
 
@@ -63,22 +76,25 @@ cargo build --workspace
 
 ## Variáveis de ambiente
 
-- `RUST_LOG` — filtro do `tracing-subscriber` (padrão `info` nos binários)
+- `RUST_LOG` — filtro do tracing
+- `NEXUS_BIND` — endereço listen do World host
+- `NEXUS_TICK_MS` — intervalo do ticker de World Time no host (`0` desliga)
 
 ## Banco de dados
 
-Nenhum no Milestone 0. Persistência chega em milestones posteriores.
+Nenhum ainda. Persistência chega em milestones posteriores.
 
 ## Integrações externas
 
-Nenhuma no Milestone 0.
+Nenhuma no slice atual.
 
 ## Padrões de arquitetura
 
 - EARST: Entity → Action → Resolution → State → Time
 - Runtime Authority absoluta
+- Client nunca muta State diretamente
+- Projeções autorizadas, não Reality crua
 - Sem dependências gráficas no runtime
-- Applications sob `apps/` não invertam autoridade
 
 ## Padrões de código
 
@@ -88,14 +104,13 @@ Nenhuma no Milestone 0.
 
 ## Padrões de teste
 
-- Testes unitários nos crates
-- Helpers em `nexus-testing`
-- Reality Invariants entram a partir do Milestone 1+
+- Unitários nos crates
+- Teste de conexão Client→host em `apps/living-world/tests`
 
 ## Segurança
 
 - Sem secrets no repositório
-- Clients nunca são autoritativos
+- Protocolo local por padrão; não expor State interno
 
 ## Observabilidade
 
@@ -103,11 +118,12 @@ Nenhuma no Milestone 0.
 
 ## Deploy
 
-Não aplicável no Milestone 0.
+Não aplicável no slice atual.
 
 ## Restrições para agentes de IA
 
-- Não implementar EARST completo antes do Milestone 2
-- Não adicionar engine gráfica, física ou gameplay scriptado ao runtime
-- Seguir `docs/000_PHILOSOPHY.md`, `docs/adrs/ADR-0001_*.md` e `docs/019_ROADMAP.md`
+- Não dar ao Client acesso direto ao `Runtime` / State
+- Não adicionar engine gráfica ao runtime
+- Seguir `docs/000_PHILOSOPHY.md`, ADR-0001 e `docs/019_ROADMAP.md`
 - Preferir fatias verticais pequenas e testáveis
+- Rejeição comum = Action Result; não Event automático

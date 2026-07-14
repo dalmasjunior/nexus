@@ -1,11 +1,13 @@
-//! Living World application entrypoint.
+//! Living World host process.
 //!
-//! This binary is an application on top of Nexus, not part of the runtime core.
-//! Milestone 0 keeps it as a headless bootstrap stub.
+//! This binary owns the authoritative Runtime and exposes it only through the
+//! Nexus wire protocol. Clients connect; they never hold World State.
 
-use nexus_core::WorldId;
-use nexus_domain::WorldDescriptor;
-use nexus_runtime::Runtime;
+mod server;
+
+use std::env;
+
+use nexus_protocol::DEFAULT_BIND;
 use tracing::info;
 
 fn main() {
@@ -16,17 +18,7 @@ fn main() {
         )
         .init();
 
-    let world = WorldDescriptor::new(WorldId::new(1), "living-world");
-    let runtime = Runtime::bootstrap(world).expect("runtime bootstrap");
-
-    info!(
-        world_id = %runtime.world_id(),
-        "living world application bootstrap complete"
-    );
-
-    println!(
-        "Living World application ready on world {} ({})",
-        runtime.world_name(),
-        runtime.world_id()
-    );
+    let bind = env::var("NEXUS_BIND").unwrap_or_else(|_| DEFAULT_BIND.to_owned());
+    info!(%bind, "starting Living World host");
+    server::serve(&bind).expect("world server");
 }

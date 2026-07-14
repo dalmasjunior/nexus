@@ -1,0 +1,15 @@
+[package]
+name = "nexus-protocol"
+description = "Client-runtime wire protocol for Nexus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

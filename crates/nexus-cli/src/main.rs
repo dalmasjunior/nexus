@@ -1,33 +1,39 @@
-//! Headless Nexus CLI.
+//! Nexus terminal Client.
 //!
-//! Milestone 0 only boots a minimal runtime and reports linked crates.
+//! This process never owns World State. It connects to a Living World host and
+//! interacts only through the wire protocol.
 
-use nexus_core::WorldId;
-use nexus_domain::WorldDescriptor;
-use nexus_runtime::{Runtime, linked_crates};
+mod client;
+mod repl;
+
+use std::env;
+
+use nexus_protocol::DEFAULT_BIND;
 use tracing::info;
 
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .init();
 
-    let world = WorldDescriptor::new(WorldId::new(1), "milestone-0");
-    let runtime = Runtime::bootstrap(world).expect("runtime bootstrap");
+    let address = env::args()
+        .nth(1)
+        .unwrap_or_else(|| DEFAULT_BIND.to_owned());
 
-    info!(
-        world_id = %runtime.world_id(),
-        world_name = runtime.world_name(),
-        "nexus runtime ready"
-    );
+    info!(%address, "connecting Nexus Client");
+    let mut session = client::ClientSession::connect(&address).expect("connect to world host");
+    session.handshake("nexus-cli").expect("session handshake");
 
-    println!("Nexus Milestone 0");
-    println!("world: {} ({})", runtime.world_name(), runtime.world_id());
-    println!("linked crates:");
-    for crate_name in linked_crates() {
-        println!("  - {crate_name}");
+    println!("Nexus Client connected to {address}");
+    println!("You observe a remote World. Type `help` for commands.");
+    println!();
+    if let Some(projection) = session.last_projection() {
+        println!("{projection}");
+        println!();
     }
+
+    repl::run(&mut session);
 }

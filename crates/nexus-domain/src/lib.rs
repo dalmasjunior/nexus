@@ -4,27 +4,19 @@
 
 #![forbid(unsafe_code)]
 
-use nexus_core::WorldId;
+mod action;
+mod entity;
+mod reduce;
+mod schedule;
+mod state;
+mod world;
 
-/// Minimal World descriptor used by the runtime bootstrap path.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorldDescriptor {
-    /// World identity.
-    pub id: WorldId,
-    /// Human-readable label for diagnostics and tests.
-    pub name: String,
-}
-
-impl WorldDescriptor {
-    /// Creates a World descriptor.
-    #[must_use]
-    pub fn new(id: WorldId, name: impl Into<String>) -> Self {
-        Self {
-            id,
-            name: name.into(),
-        }
-    }
-}
+pub use action::{Action, SAPLING_MATURATION_DELAY};
+pub use entity::{EntityKind, EntityLifecycle, EntityRecord};
+pub use reduce::{apply_event, rebuild_world};
+pub use schedule::{ScheduleKind, ScheduleRecord};
+pub use state::WorldState;
+pub use world::{BoundaryConnection, BoundaryRecord, WorldClock, WorldMetadata};
 
 /// Crate identity used by dependents to verify workspace linkage.
 pub const CRATE_NAME: &str = "nexus-domain";
@@ -32,12 +24,75 @@ pub const CRATE_NAME: &str = "nexus-domain";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_core::WorldId;
+    use nexus_core::{
+        ActionId, BoundaryId, EntityId, EventId, ScheduleId, StreamId, WorldId, WorldTime,
+    };
+    use nexus_events::{DomainEvent, EventRecord};
 
     #[test]
-    fn world_descriptor_retains_name() {
-        let world = WorldDescriptor::new(WorldId::new(1), "seed");
-        assert_eq!(world.name, "seed");
+    fn schedule_matures_through_history() {
+        let events = [
+            EventRecord::new(
+                EventId::new(1),
+                ActionId::new(1),
+                WorldId::new(1),
+                StreamId::new(1),
+                1,
+                WorldTime::new(1),
+                DomainEvent::WorldCreated {
+                    world_id: WorldId::new(1),
+                    name: "seed".into(),
+                    village_id: BoundaryId::new(1),
+                    forest_id: BoundaryId::new(2),
+                },
+            ),
+            EventRecord::new(
+                EventId::new(2),
+                ActionId::new(2),
+                WorldId::new(1),
+                StreamId::new(1),
+                2,
+                WorldTime::new(2),
+                DomainEvent::SaplingPlanted {
+                    world_id: WorldId::new(1),
+                    entity_id: EntityId::new(1),
+                    name: "oak".into(),
+                    boundary_id: BoundaryId::new(2),
+                    schedule_id: ScheduleId::new(1),
+                    matures_at: WorldTime::new(5),
+                },
+            ),
+            EventRecord::new(
+                EventId::new(3),
+                ActionId::new(3),
+                WorldId::new(1),
+                StreamId::new(1),
+                3,
+                WorldTime::new(5),
+                DomainEvent::WorldTimeAdvanced {
+                    world_id: WorldId::new(1),
+                    to: WorldTime::new(5),
+                },
+            ),
+            EventRecord::new(
+                EventId::new(4),
+                ActionId::new(4),
+                WorldId::new(1),
+                StreamId::new(1),
+                4,
+                WorldTime::new(5),
+                DomainEvent::SaplingMatured {
+                    world_id: WorldId::new(1),
+                    entity_id: EntityId::new(1),
+                    schedule_id: ScheduleId::new(1),
+                },
+            ),
+        ];
+
+        let state = rebuild_world(&events).expect("rebuild");
+        assert_eq!(state.entities[&EntityId::new(1)].kind, EntityKind::Tree);
+        assert!(state.schedules.is_empty());
+        assert_eq!(state.clock.time, WorldTime::new(5));
         assert_eq!(CRATE_NAME, "nexus-domain");
     }
 }

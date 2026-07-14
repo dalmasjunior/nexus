@@ -1,6 +1,6 @@
 [package]
 name = "living-world"
-description = "Living World application built on the Nexus runtime"
+description = "Living World host process — authoritative Nexus World server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,9 +14,13 @@ path = "src/main.rs"
 [dependencies]
 nexus-core.workspace = true
 nexus-domain.workspace = true
+nexus-protocol.workspace = true
 nexus-runtime.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+nexus-protocol.workspace = true
 
 [lints]
 workspace = true
