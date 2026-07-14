@@ -6,6 +6,7 @@
 
 mod action;
 mod entity;
+mod knowledge;
 mod observer;
 mod player;
 mod reduce;
@@ -16,6 +17,7 @@ mod world;
 
 pub use action::{Action, RECIPE_SHELTER_V1, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY};
 pub use entity::{EntityKind, EntityLifecycle, EntityRecord};
+pub use knowledge::{KnowledgeSource, shelter_quality_from_practice};
 pub use observer::Lens;
 pub use player::{ControlGrant, PersonaRecord, PlayerRecord};
 pub use reduce::{apply_event, rebuild_from_snapshot, rebuild_world};

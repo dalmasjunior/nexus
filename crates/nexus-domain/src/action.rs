@@ -161,6 +161,28 @@ pub enum Action {
         /// External initiating Player when Client-authorized.
         initiated_by: Option<PlayerId>,
     },
+    /// Teach shelter Recipe Knowledge to another Entity (not mastery).
+    TeachShelterRecipe {
+        /// Action identity.
+        action_id: ActionId,
+        /// Teacher Entity (must already know the Recipe).
+        teacher_id: EntityId,
+        /// Learner Entity.
+        learner_id: EntityId,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
+    /// Observe an active shelter build to acquire Knowledge only.
+    ObserveShelterBuild {
+        /// Action identity.
+        action_id: ActionId,
+        /// Observer Entity.
+        observer_id: EntityId,
+        /// Active Crafting Process being observed.
+        process_id: EntityId,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
 }
 
 impl Action {
@@ -183,7 +205,9 @@ impl Action {
             | Self::HarvestTree { action_id, .. }
             | Self::LearnShelterRecipe { action_id, .. }
             | Self::StartBuildShelter { action_id, .. }
-            | Self::CancelCraftingProcess { action_id, .. } => *action_id,
+            | Self::CancelCraftingProcess { action_id, .. }
+            | Self::TeachShelterRecipe { action_id, .. }
+            | Self::ObserveShelterBuild { action_id, .. } => *action_id,
         }
     }
 }

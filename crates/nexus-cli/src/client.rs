@@ -200,6 +200,16 @@ impl ClientSession {
         self.submit_action(ClientAction::CancelCraftingProcess)
     }
 
+    /// Teaches shelter Recipe Knowledge to another Entity.
+    pub fn teach(&mut self, learner_id: u64) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::TeachShelterRecipe { learner_id })
+    }
+
+    /// Observes an active build for Knowledge only.
+    pub fn observe_build(&mut self) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::ObserveShelterBuild)
+    }
+
     fn submit_action(&mut self, action: ClientAction) -> std::io::Result<ActionOutcome> {
         let action_id = self.next_action_id;
         self.next_action_id += 1;

@@ -91,7 +91,19 @@ impl WorldState {
             .values()
             .filter(|entity| entity.boundary_id == body.boundary_id && entity.id != body.id)
         {
-            lines.push(format!("  - {} ({:?})", entity.name, entity.kind));
+            if entity.kind == crate::entity::EntityKind::Shelter {
+                let quality = self.shelter_quality.get(&entity.id).copied().unwrap_or(1);
+                lines.push(format!(
+                    "  - {} ({:?}) quality={quality}",
+                    entity.name, entity.kind
+                ));
+            } else {
+                lines.push(format!("  - {} ({:?})", entity.name, entity.kind));
+            }
+        }
+        let practice = self.practice_count(body.id, crate::action::RECIPE_SHELTER_V1);
+        if practice > 0 {
+            lines.push(format!("practice: shelter_v1 completes={practice}"));
         }
         if !self
             .entities

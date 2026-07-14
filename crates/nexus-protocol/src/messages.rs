@@ -88,6 +88,13 @@ pub enum ClientAction {
     StartBuildShelter,
     /// Cancel the controlled Entity's in-progress shelter build.
     CancelCraftingProcess,
+    /// Teach shelter Recipe Knowledge to another traveler Entity id.
+    TeachShelterRecipe {
+        /// Learner Entity identity.
+        learner_id: u64,
+    },
+    /// Observe the nearest active Crafting Process for Knowledge only.
+    ObserveShelterBuild,
 }
 
 /// Messages sent by the runtime to Clients.

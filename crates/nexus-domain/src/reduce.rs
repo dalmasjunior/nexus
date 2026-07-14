@@ -6,6 +6,7 @@ use nexus_core::{NexusError, NexusResult, Revision, WorldId};
 use nexus_events::{DomainEvent, EventRecord};
 
 use crate::entity::{EntityKind, EntityRecord};
+use crate::knowledge::KnowledgeSource;
 use crate::player::{ControlGrant, PersonaRecord, PlayerRecord};
 use crate::schedule::{ScheduleKind, ScheduleRecord};
 use crate::state::WorldState;
@@ -140,7 +141,8 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             world_id,
             entity_id,
             recipe_id,
-        } => apply_recipe_knowledge(state, event, *world_id, *entity_id, recipe_id),
+            source,
+        } => apply_recipe_knowledge(state, event, *world_id, *entity_id, recipe_id, source),
         DomainEvent::CraftingProcessStarted {
             world_id,
             process_id,
@@ -174,7 +176,10 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             process_id,
             schedule_id,
             shelter_id,
+            initiator_id,
+            recipe_id,
             boundary_id,
+            quality,
             ..
         } => apply_crafting_completed(
             state,
@@ -183,7 +188,10 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             *process_id,
             *schedule_id,
             *shelter_id,
+            *initiator_id,
+            recipe_id,
             *boundary_id,
+            *quality,
         ),
     }
 }
@@ -254,6 +262,9 @@ fn apply_world_created(
         personas: BTreeMap::new(),
         controls: BTreeMap::new(),
         knowledge: BTreeSet::new(),
+        knowledge_source: BTreeMap::new(),
+        practice_counts: BTreeMap::new(),
+        shelter_quality: BTreeMap::new(),
         holdings: BTreeMap::new(),
     });
     Ok(())
@@ -593,14 +604,37 @@ fn apply_recipe_knowledge(
     world_id: WorldId,
     entity_id: nexus_core::EntityId,
     recipe_id: &str,
+    source: &str,
 ) -> NexusResult<()> {
     let world = require_world(state, world_id)?;
     if !world.contains_entity(entity_id) {
         return Err(NexusError::Invariant("knowledge entity missing"));
     }
     world.knowledge.insert((entity_id, recipe_id.into()));
+    world.knowledge_source.insert(
+        (entity_id, recipe_id.into()),
+        parse_knowledge_source(source),
+    );
     touch(world, event);
     Ok(())
+}
+
+fn parse_knowledge_source(source: &str) -> KnowledgeSource {
+    if let Some(rest) = source.strip_prefix("taught:") {
+        if let Ok(id) = rest.parse::<u64>() {
+            return KnowledgeSource::Taught {
+                teacher_id: nexus_core::EntityId::new(id),
+            };
+        }
+    }
+    if let Some(rest) = source.strip_prefix("observed:") {
+        if let Ok(id) = rest.parse::<u64>() {
+            return KnowledgeSource::Observed {
+                process_id: nexus_core::EntityId::new(id),
+            };
+        }
+    }
+    KnowledgeSource::Direct
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -691,6 +725,7 @@ fn apply_crafting_cancelled(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_crafting_completed(
     state: &mut Option<WorldState>,
     event: &EventRecord,
@@ -698,7 +733,10 @@ fn apply_crafting_completed(
     process_id: nexus_core::EntityId,
     schedule_id: nexus_core::ScheduleId,
     shelter_id: nexus_core::EntityId,
+    initiator_id: nexus_core::EntityId,
+    recipe_id: &str,
     boundary_id: nexus_core::BoundaryId,
+    quality: u8,
 ) -> NexusResult<()> {
     let world = require_world(state, world_id)?;
     let process = world
@@ -719,6 +757,10 @@ fn apply_crafting_completed(
         shelter_id,
         EntityRecord::active(shelter_id, "shelter", EntityKind::Shelter, boundary_id),
     );
+    world.shelter_quality.insert(shelter_id, quality);
+    let key = (initiator_id, recipe_id.to_owned());
+    let count = world.practice_counts.get(&key).copied().unwrap_or(0);
+    world.practice_counts.insert(key, count.saturating_add(1));
     touch(world, event);
     Ok(())
 }

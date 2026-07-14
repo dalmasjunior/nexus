@@ -141,6 +141,22 @@ fn handle_command(session: &mut ClientSession, command: &str) -> CommandOutcome 
             );
             CommandOutcome::Continue
         }
+        "teach" => {
+            let Some(learner_id) = parts.next().and_then(|value| value.parse::<u64>().ok()) else {
+                println!("usage: teach <learner_entity_id>");
+                return CommandOutcome::Continue;
+            };
+            report_simple(session.teach(learner_id), "taught recipe", "cannot teach");
+            CommandOutcome::Continue
+        }
+        "observe" => {
+            report_simple(
+                session.observe_build(),
+                "observed build (knowledge only)",
+                "cannot observe",
+            );
+            CommandOutcome::Continue
+        }
         "quit" | "exit" | "q" => CommandOutcome::Quit,
         "events" => {
             println!("event history is owned by the World host; Clients receive projections only");
@@ -175,6 +191,8 @@ fn print_help() {
     println!("  learn           acquire shelter recipe Knowledge");
     println!("  build           start a timed shelter Crafting Process");
     println!("  cancel-build    interrupt the Process (materials stay consumed)");
+    println!("  teach <id>      teach shelter recipe to another Entity");
+    println!("  observe         watch an active build for Knowledge only");
     println!("  resolve <id>    resolve a previously submitted Action outcome");
     println!("  help            show this help");
     println!("  quit            disconnect the Client");

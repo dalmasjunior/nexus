@@ -714,6 +714,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn crafting_slice_completes_with_provenance_and_invariants() {
         let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
         let wood_batch_id = harvest_and_learn(&mut runtime);
@@ -794,12 +795,14 @@ mod tests {
                 consumed_batch_id,
                 recipe_id,
                 initiator_id,
+                quality,
                 ..
             } => {
                 assert_eq!(*shelter_id, shelter.id);
                 assert_eq!(*consumed_batch_id, wood_batch_id);
                 assert_eq!(recipe_id, RECIPE_SHELTER_V1);
                 assert_eq!(*initiator_id, EntityId::new(1));
+                assert_eq!(*quality, 1);
             }
             other => panic!("unexpected payload {other:?}"),
         }
@@ -959,6 +962,179 @@ mod tests {
                 .any(|entity| entity.kind == EntityKind::Shelter)
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn entity_id_by_name(runtime: &Runtime, name: &str) -> EntityId {
+        runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .find(|entity| entity.name == name)
+            .expect("named entity")
+            .id
+    }
+
+    #[test]
+    fn practice_raises_shelter_quality_and_teach_is_not_mastery() {
+        use nexus_domain::KnowledgeSource;
+
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        assert!(
+            runtime
+                .submit(Action::CreateEntity {
+                    action_id: ActionId::new(300),
+                    name: "apprentice".into(),
+                })
+                .expect("entity")
+                .is_accepted()
+        );
+        let apprentice = entity_id_by_name(&runtime, "apprentice");
+        let wood = harvest_and_learn(&mut runtime);
+        let start_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::StartBuildShelter {
+                    action_id: start_id,
+                    builder_id: EntityId::new(1),
+                    wood_batch_id: wood,
+                    initiated_by: None,
+                })
+                .expect("start")
+                .is_accepted()
+        );
+        let now = runtime.state().expect("state").clock.time.get();
+        let complete_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: complete_id,
+                    target: WorldTime::new(now + SHELTER_BUILD_DELAY),
+                })
+                .expect("complete")
+                .is_accepted()
+        );
+        assert_eq!(
+            runtime
+                .state()
+                .expect("state")
+                .practice_count(EntityId::new(1), RECIPE_SHELTER_V1),
+            1
+        );
+        let first_quality = *runtime
+            .state()
+            .expect("state")
+            .shelter_quality
+            .values()
+            .next()
+            .expect("quality");
+        assert_eq!(first_quality, 1);
+
+        // Teacher is in forest after harvest; move apprentice there.
+        let revision = runtime.state().expect("state").revision;
+        let move_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::MoveEntity {
+                    action_id: move_id,
+                    entity_id: apprentice,
+                    to_boundary_id: BoundaryId::new(2),
+                    expected_revision: revision,
+                    initiated_by: None,
+                })
+                .expect("move apprentice")
+                .is_accepted()
+        );
+        let teach_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::TeachShelterRecipe {
+                    action_id: teach_id,
+                    teacher_id: EntityId::new(1),
+                    learner_id: apprentice,
+                    initiated_by: None,
+                })
+                .expect("teach")
+                .is_accepted()
+        );
+        let state = runtime.state().expect("state");
+        assert!(state.knows_recipe(apprentice, RECIPE_SHELTER_V1));
+        assert_eq!(state.practice_count(apprentice, RECIPE_SHELTER_V1), 0);
+        assert!(matches!(
+            state.knowledge_source.get(&(apprentice, RECIPE_SHELTER_V1.into())),
+            Some(KnowledgeSource::Taught { teacher_id }) if *teacher_id == EntityId::new(1)
+        ));
+    }
+
+    #[test]
+    fn observe_grants_knowledge_without_practice() {
+        use nexus_domain::KnowledgeSource;
+
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        assert!(
+            runtime
+                .submit(Action::CreateEntity {
+                    action_id: ActionId::new(310),
+                    name: "watcher".into(),
+                })
+                .expect("entity")
+                .is_accepted()
+        );
+        let watcher = entity_id_by_name(&runtime, "watcher");
+        let wood = harvest_and_learn(&mut runtime);
+        let start_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::StartBuildShelter {
+                    action_id: start_id,
+                    builder_id: EntityId::new(1),
+                    wood_batch_id: wood,
+                    initiated_by: None,
+                })
+                .expect("start")
+                .is_accepted()
+        );
+        let process_id = runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .find(|entity| entity.kind == EntityKind::CraftingProcess)
+            .expect("process")
+            .id;
+        let revision = runtime.state().expect("state").revision;
+        let move_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::MoveEntity {
+                    action_id: move_id,
+                    entity_id: watcher,
+                    to_boundary_id: BoundaryId::new(2),
+                    expected_revision: revision,
+                    initiated_by: None,
+                })
+                .expect("move")
+                .is_accepted()
+        );
+        let observe_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::ObserveShelterBuild {
+                    action_id: observe_id,
+                    observer_id: watcher,
+                    process_id,
+                    initiated_by: None,
+                })
+                .expect("observe")
+                .is_accepted()
+        );
+        let state = runtime.state().expect("state");
+        assert!(state.knows_recipe(watcher, RECIPE_SHELTER_V1));
+        assert_eq!(state.practice_count(watcher, RECIPE_SHELTER_V1), 0);
+        assert!(matches!(
+            state.knowledge_source.get(&(watcher, RECIPE_SHELTER_V1.into())),
+            Some(KnowledgeSource::Observed { process_id: observed }) if *observed == process_id
+        ));
     }
 
     #[test]

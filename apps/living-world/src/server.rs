@@ -281,6 +281,12 @@ fn dispatch(
                 ClientAction::CancelCraftingProcess => {
                     submit_cancel_craft(host, observer, player, action_id)
                 }
+                ClientAction::TeachShelterRecipe { learner_id } => {
+                    submit_teach(host, observer, player, action_id, learner_id)
+                }
+                ClientAction::ObserveShelterBuild => {
+                    submit_observe(host, observer, player, action_id)
+                }
             };
             send(
                 writer,
@@ -677,6 +683,89 @@ fn submit_cancel_craft(
     };
     let action = Action::CancelCraftingProcess {
         action_id: host.runtime.next_action_id(),
+        process_id,
+        initiated_by: Some(player_id),
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_teach(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+    learner_id: u64,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(teacher_id) = controlled_entity(state, player_id) else {
+        return ActionOutcome::Rejected {
+            reason: "player does not control entity".into(),
+        };
+    };
+    let action = Action::TeachShelterRecipe {
+        action_id: host.runtime.next_action_id(),
+        teacher_id,
+        learner_id: EntityId::new(learner_id),
+        initiated_by: Some(player_id),
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_observe(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(entity_id) = controlled_entity(state, player_id) else {
+        return ActionOutcome::Rejected {
+            reason: "player does not control entity".into(),
+        };
+    };
+    let Some(body) = state.entities.get(&entity_id) else {
+        return ActionOutcome::Rejected {
+            reason: "entity does not exist".into(),
+        };
+    };
+    let boundary = body.boundary_id;
+    let Some(process_id) = state
+        .entities
+        .values()
+        .find(|entity| entity.kind == EntityKind::CraftingProcess && entity.boundary_id == boundary)
+        .map(|entity| entity.id)
+    else {
+        return ActionOutcome::Rejected {
+            reason: "process does not exist".into(),
+        };
+    };
+    let action = Action::ObserveShelterBuild {
+        action_id: host.runtime.next_action_id(),
+        observer_id: entity_id,
         process_id,
         initiated_by: Some(player_id),
     };

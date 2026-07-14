@@ -6,6 +6,7 @@ use nexus_core::{BoundaryId, EntityId, PersonaId, PlayerId, Revision, ScheduleId
 use serde::{Deserialize, Serialize};
 
 use crate::entity::EntityRecord;
+use crate::knowledge::KnowledgeSource;
 use crate::player::{ControlGrant, PersonaRecord, PlayerRecord};
 use crate::schedule::ScheduleRecord;
 use crate::world::{BoundaryConnection, BoundaryRecord, WorldClock, WorldMetadata};
@@ -39,6 +40,15 @@ pub struct WorldState {
     /// Recipe Knowledge held by Entities: (entity_id, recipe_id).
     #[serde(default)]
     pub knowledge: BTreeSet<(EntityId, String)>,
+    /// Provenance for acquired Recipe Knowledge.
+    #[serde(default)]
+    pub knowledge_source: BTreeMap<(EntityId, String), KnowledgeSource>,
+    /// Completed practice counts keyed by (entity_id, recipe_id). Derived from history.
+    #[serde(default)]
+    pub practice_counts: BTreeMap<(EntityId, String), u32>,
+    /// Shelter outcome quality keyed by shelter Entity identity.
+    #[serde(default)]
+    pub shelter_quality: BTreeMap<EntityId, u8>,
     /// Material batch holdings: batch Entity → holder Entity.
     #[serde(default)]
     pub holdings: BTreeMap<EntityId, EntityId>,
@@ -117,6 +127,15 @@ impl WorldState {
             .iter()
             .filter_map(|(batch_id, holder)| (*holder == holder_id).then_some(*batch_id))
             .collect()
+    }
+
+    /// Returns completed practice count for a Recipe.
+    #[must_use]
+    pub fn practice_count(&self, entity_id: EntityId, recipe_id: &str) -> u32 {
+        self.practice_counts
+            .get(&(entity_id, recipe_id.to_owned()))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Formats a simple textual projection for diagnostics and terminal Clients.

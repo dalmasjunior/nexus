@@ -11,7 +11,7 @@ use nexus_core::{
 use nexus_domain::{
     Action, CatchUpPolicy, EntityKind, Lens, RECIPE_SHELTER_V1, SAPLING_MATURATION_DELAY,
     SHELTER_BUILD_DELAY, ScheduleKind, ScheduleRecord, ScheduleStatus, SnapshotRecord, WorldState,
-    apply_event, rebuild_from_snapshot, rebuild_world,
+    apply_event, rebuild_from_snapshot, rebuild_world, shelter_quality_from_practice,
 };
 use nexus_events::{
     AppendBatch, DomainEvent, EventJournal, EventRecord, EventStore, PersistedActionOutcome,
@@ -565,6 +565,20 @@ impl Runtime {
                 process_id,
                 initiated_by,
             } => self.resolve_cancel_crafting_process(action_id, process_id, initiated_by),
+            Action::TeachShelterRecipe {
+                action_id,
+                teacher_id,
+                learner_id,
+                initiated_by,
+            } => self.resolve_teach_shelter_recipe(action_id, teacher_id, learner_id, initiated_by),
+            Action::ObserveShelterBuild {
+                action_id,
+                observer_id,
+                process_id,
+                initiated_by,
+            } => {
+                self.resolve_observe_shelter_build(action_id, observer_id, process_id, initiated_by)
+            }
         }
     }
 
@@ -890,6 +904,88 @@ impl Runtime {
             world_id,
             entity_id,
             recipe_id: RECIPE_SHELTER_V1.into(),
+            source: "direct".into(),
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_teach_shelter_recipe(
+        &mut self,
+        action_id: ActionId,
+        teacher_id: EntityId,
+        learner_id: EntityId,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        if let Some(rejected) = self.require_control(initiated_by, teacher_id) {
+            return Ok(rejected);
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        if teacher_id == learner_id {
+            return self.reject(action_id, "teacher and learner must differ");
+        }
+        let Some(teacher) = world.entities.get(&teacher_id) else {
+            return self.reject(action_id, "teacher does not exist");
+        };
+        let Some(learner) = world.entities.get(&learner_id) else {
+            return self.reject(action_id, "learner does not exist");
+        };
+        if teacher.boundary_id != learner.boundary_id {
+            return self.reject(action_id, "teacher and learner must share a boundary");
+        }
+        if !world.knows_recipe(teacher_id, RECIPE_SHELTER_V1) {
+            return self.reject(action_id, "teacher lacks recipe knowledge");
+        }
+        if world.knows_recipe(learner_id, RECIPE_SHELTER_V1) {
+            return self.reject(action_id, "recipe already known");
+        }
+        let world_id = world.world_id();
+        let payload = DomainEvent::RecipeKnowledgeAcquired {
+            world_id,
+            entity_id: learner_id,
+            recipe_id: RECIPE_SHELTER_V1.into(),
+            source: format!("taught:{}", teacher_id.get()),
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_observe_shelter_build(
+        &mut self,
+        action_id: ActionId,
+        observer_id: EntityId,
+        process_id: EntityId,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        if let Some(rejected) = self.require_control(initiated_by, observer_id) {
+            return Ok(rejected);
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        let Some(observer) = world.entities.get(&observer_id) else {
+            return self.reject(action_id, "observer does not exist");
+        };
+        let Some(process) = world.entities.get(&process_id) else {
+            return self.reject(action_id, "process does not exist");
+        };
+        if process.kind != EntityKind::CraftingProcess {
+            return self.reject(action_id, "entity is not a crafting process");
+        }
+        if observer.boundary_id != process.boundary_id {
+            return self.reject(action_id, "observer must share process boundary");
+        }
+        if world.knows_recipe(observer_id, RECIPE_SHELTER_V1) {
+            return self.reject(action_id, "recipe already known");
+        }
+        let world_id = world.world_id();
+        let payload = DomainEvent::RecipeKnowledgeAcquired {
+            world_id,
+            entity_id: observer_id,
+            recipe_id: RECIPE_SHELTER_V1.into(),
+            source: format!("observed:{}", process_id.get()),
         };
         let accepted = self.commit(action_id, world_id, payload)?;
         Ok(ActionResult::Accepted(accepted))
@@ -1411,6 +1507,7 @@ fn evaluate_schedule(
             };
             match world.entities.get(process_id) {
                 Some(entity) if entity.kind == EntityKind::CraftingProcess => {
+                    let prior = world.practice_count(*initiator_id, recipe_id);
                     DomainEvent::CraftingProcessCompleted {
                         world_id,
                         process_id: *process_id,
@@ -1420,6 +1517,7 @@ fn evaluate_schedule(
                         consumed_batch_id: *consumed_batch_id,
                         recipe_id: recipe_id.clone(),
                         boundary_id: entity.boundary_id,
+                        quality: shelter_quality_from_practice(prior),
                     }
                 }
                 _ => DomainEvent::ScheduleVoided {

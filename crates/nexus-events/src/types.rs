@@ -215,6 +215,9 @@ pub enum DomainEvent {
         entity_id: EntityId,
         /// Recipe identity.
         recipe_id: String,
+        /// Acquisition path (`direct`, `taught:<id>`, `observed:<id>`).
+        #[serde(default = "default_knowledge_source")]
+        source: String,
     },
     /// A Crafting Process started and consumed materials.
     CraftingProcessStarted {
@@ -264,7 +267,18 @@ pub enum DomainEvent {
         recipe_id: String,
         /// Boundary where the Shelter exists.
         boundary_id: BoundaryId,
+        /// Outcome quality derived from prior practice (1–3).
+        #[serde(default = "default_shelter_quality")]
+        quality: u8,
     },
+}
+
+fn default_knowledge_source() -> String {
+    "direct".into()
+}
+
+fn default_shelter_quality() -> u8 {
+    1
 }
 
 impl DomainEvent {
