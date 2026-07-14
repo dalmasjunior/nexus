@@ -1,6 +1,7 @@
 //! TCP World server exposing EARST only through observer protocol messages.
 
 use std::env;
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,9 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     .map_err(|error| std::io::Error::other(error.to_string()))?;
     runtime
         .ensure_harvestable_tree()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    runtime
+        .ensure_builders_guild_policy()
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     let state = Arc::new(Mutex::new(WorldHost { runtime }));
     spawn_world_ticker(Arc::clone(&state));
@@ -859,7 +863,24 @@ fn projection_text(
         .runtime
         .state()
         .ok_or_else(|| std::io::Error::other("world missing"))?;
-    Ok((state.revision.get(), state.project_for_lens(&observer.lens)))
+    let mut text = state.project_for_lens(&observer.lens);
+    if let Some(body) = state.primary_entity() {
+        if let Some(projection) = host
+            .runtime
+            .project_reputation("builders_guild", body.id)
+        {
+            let _ = write!(
+                text,
+                "\nguild:{} stance={:?} policy_v{} evidence={}",
+                projection.context,
+                projection.stance,
+                projection.policy_version,
+                projection.evidence_event_ids.len()
+            );
+        }
+    }
+    // Private notes are intentionally omitted from public projections.
+    Ok((state.revision.get(), text))
 }
 
 fn current_revision(host: &Mutex<WorldHost>) -> Option<u64> {

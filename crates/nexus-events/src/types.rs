@@ -44,6 +44,12 @@ pub const EVENT_CRAFTING_PROCESS_STARTED: &str = "crafting.process_started";
 pub const EVENT_CRAFTING_PROCESS_CANCELLED: &str = "crafting.process_cancelled";
 /// Stable type name for [`DomainEvent::CraftingProcessCompleted`].
 pub const EVENT_CRAFTING_PROCESS_COMPLETED: &str = "crafting.process_completed";
+/// Stable type name for [`DomainEvent::ReputationPolicyRegistered`].
+pub const EVENT_REPUTATION_POLICY_REGISTERED: &str = "reputation.policy_registered";
+/// Stable type name for [`DomainEvent::ReputationPolicyVersionPublished`].
+pub const EVENT_REPUTATION_POLICY_VERSION_PUBLISHED: &str = "reputation.policy_version_published";
+/// Stable type name for [`DomainEvent::PrivateReputationNoteRecorded`].
+pub const EVENT_PRIVATE_REPUTATION_NOTE_RECORDED: &str = "reputation.private_note_recorded";
 
 /// Payload schema version for Event envelopes.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
@@ -248,6 +254,9 @@ pub enum DomainEvent {
         process_id: EntityId,
         /// Cancelled schedule identity.
         schedule_id: ScheduleId,
+        /// Builder who initiated the cancelled Process.
+        #[serde(default = "default_entity_id")]
+        initiator_id: EntityId,
     },
     /// A Crafting Process completed and produced an output Entity.
     CraftingProcessCompleted {
@@ -271,6 +280,53 @@ pub enum DomainEvent {
         #[serde(default = "default_shelter_quality")]
         quality: u8,
     },
+    /// A reputation policy was registered.
+    ReputationPolicyRegistered {
+        /// World identity.
+        world_id: WorldId,
+        /// Policy identity.
+        policy_id: String,
+        /// Policy version.
+        version: u32,
+        /// Context name.
+        context: String,
+        /// Completion evidence weight.
+        complete_weight: i32,
+        /// Cancellation evidence weight.
+        cancel_weight: i32,
+        /// Debt default evidence weight.
+        debt_default_weight: i32,
+    },
+    /// A new reputation policy version was published.
+    ReputationPolicyVersionPublished {
+        /// World identity.
+        world_id: WorldId,
+        /// Policy identity.
+        policy_id: String,
+        /// New policy version.
+        version: u32,
+        /// Context name.
+        context: String,
+        /// Completion evidence weight.
+        complete_weight: i32,
+        /// Cancellation evidence weight.
+        cancel_weight: i32,
+        /// Debt default evidence weight.
+        debt_default_weight: i32,
+    },
+    /// A private reputation note was recorded.
+    PrivateReputationNoteRecorded {
+        /// World identity.
+        world_id: WorldId,
+        /// Note identity.
+        note_id: u64,
+        /// Author Entity.
+        author_id: EntityId,
+        /// Subject Entity.
+        subject_id: EntityId,
+        /// Opaque label.
+        label: String,
+    },
 }
 
 fn default_knowledge_source() -> String {
@@ -279,6 +335,10 @@ fn default_knowledge_source() -> String {
 
 fn default_shelter_quality() -> u8 {
     1
+}
+
+fn default_entity_id() -> EntityId {
+    EntityId::new(0)
 }
 
 impl DomainEvent {
@@ -305,6 +365,11 @@ impl DomainEvent {
             Self::CraftingProcessStarted { .. } => EVENT_CRAFTING_PROCESS_STARTED,
             Self::CraftingProcessCancelled { .. } => EVENT_CRAFTING_PROCESS_CANCELLED,
             Self::CraftingProcessCompleted { .. } => EVENT_CRAFTING_PROCESS_COMPLETED,
+            Self::ReputationPolicyRegistered { .. } => EVENT_REPUTATION_POLICY_REGISTERED,
+            Self::ReputationPolicyVersionPublished { .. } => {
+                EVENT_REPUTATION_POLICY_VERSION_PUBLISHED
+            }
+            Self::PrivateReputationNoteRecorded { .. } => EVENT_PRIVATE_REPUTATION_NOTE_RECORDED,
         }
     }
 }

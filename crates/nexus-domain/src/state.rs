@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::entity::EntityRecord;
 use crate::knowledge::KnowledgeSource;
 use crate::player::{ControlGrant, PersonaRecord, PlayerRecord};
+use crate::reputation::{PrivateReputationNote, ReputationPolicy};
 use crate::schedule::ScheduleRecord;
 use crate::world::{BoundaryConnection, BoundaryRecord, WorldClock, WorldMetadata};
 
@@ -52,6 +53,12 @@ pub struct WorldState {
     /// Material batch holdings: batch Entity → holder Entity.
     #[serde(default)]
     pub holdings: BTreeMap<EntityId, EntityId>,
+    /// Active reputation policies keyed by policy_id.
+    #[serde(default)]
+    pub reputation_policies: BTreeMap<String, ReputationPolicy>,
+    /// Private reputation notes (never public Lens).
+    #[serde(default)]
+    pub private_reputation_notes: Vec<PrivateReputationNote>,
 }
 
 impl WorldState {

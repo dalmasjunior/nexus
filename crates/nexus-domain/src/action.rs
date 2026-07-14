@@ -183,6 +183,37 @@ pub enum Action {
         /// External initiating Player when Client-authorized.
         initiated_by: Option<PlayerId>,
     },
+    /// Register the default Builders Guild reputation policy.
+    RegisterBuildersGuildPolicy {
+        /// Action identity.
+        action_id: ActionId,
+    },
+    /// Publish a new version of a reputation policy.
+    PublishReputationPolicyVersion {
+        /// Action identity.
+        action_id: ActionId,
+        /// Policy identity.
+        policy_id: String,
+        /// Completion evidence weight.
+        complete_weight: i32,
+        /// Cancellation evidence weight.
+        cancel_weight: i32,
+        /// Debt default evidence weight.
+        debt_default_weight: i32,
+    },
+    /// Record a private reputation note about a subject.
+    RecordPrivateReputationNote {
+        /// Action identity.
+        action_id: ActionId,
+        /// Author Entity.
+        author_id: EntityId,
+        /// Subject Entity.
+        subject_id: EntityId,
+        /// Opaque label.
+        label: String,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
 }
 
 impl Action {
@@ -207,7 +238,10 @@ impl Action {
             | Self::StartBuildShelter { action_id, .. }
             | Self::CancelCraftingProcess { action_id, .. }
             | Self::TeachShelterRecipe { action_id, .. }
-            | Self::ObserveShelterBuild { action_id, .. } => *action_id,
+            | Self::ObserveShelterBuild { action_id, .. }
+            | Self::RegisterBuildersGuildPolicy { action_id, .. }
+            | Self::PublishReputationPolicyVersion { action_id, .. }
+            | Self::RecordPrivateReputationNote { action_id, .. } => *action_id,
         }
     }
 }

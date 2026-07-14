@@ -8,6 +8,7 @@ use nexus_events::{DomainEvent, EventRecord};
 use crate::entity::{EntityKind, EntityRecord};
 use crate::knowledge::KnowledgeSource;
 use crate::player::{ControlGrant, PersonaRecord, PlayerRecord};
+use crate::reputation::{PrivateReputationNote, ReputationPolicy};
 use crate::schedule::{ScheduleKind, ScheduleRecord};
 use crate::state::WorldState;
 use crate::world::{BoundaryConnection, BoundaryRecord, WorldClock, WorldMetadata};
@@ -170,7 +171,51 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             world_id,
             process_id,
             schedule_id,
+            ..
         } => apply_crafting_cancelled(state, event, *world_id, *process_id, *schedule_id),
+        DomainEvent::ReputationPolicyRegistered {
+            world_id,
+            policy_id,
+            version,
+            context,
+            complete_weight,
+            cancel_weight,
+            debt_default_weight,
+        }
+        | DomainEvent::ReputationPolicyVersionPublished {
+            world_id,
+            policy_id,
+            version,
+            context,
+            complete_weight,
+            cancel_weight,
+            debt_default_weight,
+        } => apply_reputation_policy(
+            state,
+            event,
+            *world_id,
+            policy_id,
+            *version,
+            context,
+            *complete_weight,
+            *cancel_weight,
+            *debt_default_weight,
+        ),
+        DomainEvent::PrivateReputationNoteRecorded {
+            world_id,
+            note_id,
+            author_id,
+            subject_id,
+            label,
+        } => apply_private_note(
+            state,
+            event,
+            *world_id,
+            *note_id,
+            *author_id,
+            *subject_id,
+            label,
+        ),
         DomainEvent::CraftingProcessCompleted {
             world_id,
             process_id,
@@ -266,6 +311,8 @@ fn apply_world_created(
         practice_counts: BTreeMap::new(),
         shelter_quality: BTreeMap::new(),
         holdings: BTreeMap::new(),
+        reputation_policies: BTreeMap::new(),
+        private_reputation_notes: Vec::new(),
     });
     Ok(())
 }
@@ -721,6 +768,54 @@ fn apply_crafting_cancelled(
         .schedules
         .remove(&schedule_id)
         .ok_or(NexusError::Invariant("cancelled process schedule missing"))?;
+    touch(world, event);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_reputation_policy(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    policy_id: &str,
+    version: u32,
+    context: &str,
+    complete_weight: i32,
+    cancel_weight: i32,
+    debt_default_weight: i32,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    world.reputation_policies.insert(
+        policy_id.into(),
+        ReputationPolicy {
+            policy_id: policy_id.into(),
+            version,
+            context: context.into(),
+            complete_weight,
+            cancel_weight,
+            debt_default_weight,
+        },
+    );
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_private_note(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    note_id: u64,
+    author_id: nexus_core::EntityId,
+    subject_id: nexus_core::EntityId,
+    label: &str,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    world.private_reputation_notes.push(PrivateReputationNote {
+        note_id,
+        author_id,
+        subject_id,
+        label: label.into(),
+    });
     touch(world, event);
     Ok(())
 }

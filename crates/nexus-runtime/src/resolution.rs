@@ -9,9 +9,10 @@ use nexus_core::{
     PersonaId, PlayerId, Revision, ScheduleId, SnapshotId, StreamId, WorldId, WorldTime,
 };
 use nexus_domain::{
-    Action, CatchUpPolicy, EntityKind, Lens, RECIPE_SHELTER_V1, SAPLING_MATURATION_DELAY,
-    SHELTER_BUILD_DELAY, ScheduleKind, ScheduleRecord, ScheduleStatus, SnapshotRecord, WorldState,
-    apply_event, rebuild_from_snapshot, rebuild_world, shelter_quality_from_practice,
+    Action, CatchUpPolicy, EntityKind, Lens, RECIPE_SHELTER_V1, ReputationPolicy,
+    ReputationProjection, ReputationStance, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY,
+    ScheduleKind, ScheduleRecord, ScheduleStatus, SnapshotRecord, WorldState, apply_event,
+    rebuild_from_snapshot, rebuild_world, shelter_quality_from_practice,
 };
 use nexus_events::{
     AppendBatch, DomainEvent, EventJournal, EventRecord, EventStore, PersistedActionOutcome,
@@ -481,6 +482,7 @@ impl Runtime {
         Ok(None)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn resolve(&mut self, action: Action) -> NexusResult<ActionResult> {
         match action {
             Action::CreateWorld { action_id, name } => self.resolve_create_world(action_id, name),
@@ -579,6 +581,29 @@ impl Runtime {
             } => {
                 self.resolve_observe_shelter_build(action_id, observer_id, process_id, initiated_by)
             }
+            Action::RegisterBuildersGuildPolicy { action_id } => {
+                self.resolve_register_builders_guild(action_id)
+            }
+            Action::PublishReputationPolicyVersion {
+                action_id,
+                policy_id,
+                complete_weight,
+                cancel_weight,
+                debt_default_weight,
+            } => self.resolve_publish_reputation_policy(
+                action_id,
+                policy_id,
+                complete_weight,
+                cancel_weight,
+                debt_default_weight,
+            ),
+            Action::RecordPrivateReputationNote {
+                action_id,
+                author_id,
+                subject_id,
+                label,
+                initiated_by,
+            } => self.resolve_private_note(action_id, author_id, subject_id, label, initiated_by),
         }
     }
 
@@ -1085,9 +1110,169 @@ impl Runtime {
             world_id,
             process_id,
             schedule_id,
+            initiator_id,
         };
         let accepted = self.commit(action_id, world_id, payload)?;
         Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_register_builders_guild(
+        &mut self,
+        action_id: ActionId,
+    ) -> NexusResult<ActionResult> {
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        if world.reputation_policies.contains_key("builders_guild") {
+            return self.reject(action_id, "builders guild policy already registered");
+        }
+        let world_id = world.world_id();
+        let policy = ReputationPolicy::builders_guild_v1();
+        let payload = DomainEvent::ReputationPolicyRegistered {
+            world_id,
+            policy_id: policy.policy_id,
+            version: policy.version,
+            context: policy.context,
+            complete_weight: policy.complete_weight,
+            cancel_weight: policy.cancel_weight,
+            debt_default_weight: policy.debt_default_weight,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_publish_reputation_policy(
+        &mut self,
+        action_id: ActionId,
+        policy_id: String,
+        complete_weight: i32,
+        cancel_weight: i32,
+        debt_default_weight: i32,
+    ) -> NexusResult<ActionResult> {
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        let Some(existing) = world.reputation_policies.get(&policy_id) else {
+            return self.reject(action_id, "reputation policy does not exist");
+        };
+        let world_id = world.world_id();
+        let version = existing.version.saturating_add(1);
+        let context = existing.context.clone();
+        let payload = DomainEvent::ReputationPolicyVersionPublished {
+            world_id,
+            policy_id,
+            version,
+            context,
+            complete_weight,
+            cancel_weight,
+            debt_default_weight,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_private_note(
+        &mut self,
+        action_id: ActionId,
+        author_id: EntityId,
+        subject_id: EntityId,
+        label: String,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        if let Some(rejected) = self.require_control(initiated_by, author_id) {
+            return Ok(rejected);
+        }
+        if label.trim().is_empty() {
+            return self.reject(action_id, "note label must not be empty");
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        if !world.contains_entity(author_id) || !world.contains_entity(subject_id) {
+            return self.reject(action_id, "author or subject missing");
+        }
+        let world_id = world.world_id();
+        let note_id = world.private_reputation_notes.len() as u64 + 1;
+        let payload = DomainEvent::PrivateReputationNoteRecorded {
+            world_id,
+            note_id,
+            author_id,
+            subject_id,
+            label,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    /// Ensures the Builders Guild reputation policy exists.
+    pub fn ensure_builders_guild_policy(&mut self) -> NexusResult<()> {
+        let Some(state) = self.state.as_ref() else {
+            return Ok(());
+        };
+        if state.reputation_policies.contains_key("builders_guild") {
+            return Ok(());
+        }
+        let action_id = self.next_action_id();
+        match self.submit(Action::RegisterBuildersGuildPolicy { action_id })? {
+            ActionResult::Accepted(_) | ActionResult::Duplicate(_) => Ok(()),
+            ActionResult::Rejected { reason } => Err(NexusError::Persistence(format!(
+                "register builders guild rejected: {reason}"
+            ))),
+        }
+    }
+
+    /// Projects reputation for a subject under a named policy (derived, not a score).
+    #[must_use]
+    pub fn project_reputation(
+        &self,
+        policy_id: &str,
+        subject_id: EntityId,
+    ) -> Option<ReputationProjection> {
+        let policy = self
+            .state
+            .as_ref()?
+            .reputation_policies
+            .get(policy_id)?
+            .clone();
+        let mut evidence_ids = Vec::new();
+        let mut score = 0_i32;
+        let mut saw_any = false;
+        for event in self.events() {
+            match &event.payload {
+                DomainEvent::CraftingProcessCompleted { initiator_id, .. }
+                    if *initiator_id == subject_id =>
+                {
+                    saw_any = true;
+                    score += policy.complete_weight;
+                    evidence_ids.push(event.id);
+                }
+                DomainEvent::CraftingProcessCancelled { initiator_id, .. }
+                    if *initiator_id == subject_id =>
+                {
+                    saw_any = true;
+                    score += policy.cancel_weight;
+                    evidence_ids.push(event.id);
+                }
+                _ => {}
+            }
+        }
+        let stance = if !saw_any {
+            ReputationStance::Unknown
+        } else if score > 0 {
+            ReputationStance::Positive
+        } else if score < 0 {
+            ReputationStance::Negative
+        } else {
+            ReputationStance::Insufficient
+        };
+        Some(ReputationProjection {
+            subject_id,
+            policy_id: policy.policy_id,
+            policy_version: policy.version,
+            context: policy.context,
+            stance,
+            evidence_event_ids: evidence_ids,
+        })
     }
 
     fn resolve_plant_sapling(

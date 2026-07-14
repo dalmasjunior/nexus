@@ -1138,6 +1138,101 @@ mod tests {
     }
 
     #[test]
+    fn builders_guild_reputation_is_event_derived_and_versioned() {
+        use nexus_domain::ReputationStance;
+
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        runtime.ensure_builders_guild_policy().expect("guild");
+        let unknown = runtime
+            .project_reputation("builders_guild", EntityId::new(1))
+            .expect("projection");
+        assert_eq!(unknown.stance, ReputationStance::Unknown);
+
+        let wood = harvest_and_learn(&mut runtime);
+        let start_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::StartBuildShelter {
+                    action_id: start_id,
+                    builder_id: EntityId::new(1),
+                    wood_batch_id: wood,
+                    initiated_by: None,
+                })
+                .expect("start")
+                .is_accepted()
+        );
+        let now = runtime.state().expect("state").clock.time.get();
+        let complete_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: complete_id,
+                    target: WorldTime::new(now + SHELTER_BUILD_DELAY),
+                })
+                .expect("complete")
+                .is_accepted()
+        );
+        let positive = runtime
+            .project_reputation("builders_guild", EntityId::new(1))
+            .expect("projection");
+        assert_eq!(positive.stance, ReputationStance::Positive);
+        assert!(!positive.evidence_event_ids.is_empty());
+
+        let note_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::RecordPrivateReputationNote {
+                    action_id: note_id,
+                    author_id: EntityId::new(1),
+                    subject_id: EntityId::new(1),
+                    label: "trusted-builder".into(),
+                    initiated_by: None,
+                })
+                .expect("note")
+                .is_accepted()
+        );
+        assert_eq!(
+            runtime
+                .state()
+                .expect("state")
+                .private_reputation_notes
+                .len(),
+            1
+        );
+        // Public projection still ignores private notes.
+        let still = runtime
+            .project_reputation("builders_guild", EntityId::new(1))
+            .expect("projection");
+        assert_eq!(still.stance, ReputationStance::Positive);
+
+        let publish_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::PublishReputationPolicyVersion {
+                    action_id: publish_id,
+                    policy_id: "builders_guild".into(),
+                    complete_weight: 0,
+                    cancel_weight: 0,
+                    debt_default_weight: 0,
+                })
+                .expect("publish")
+                .is_accepted()
+        );
+        let v2 = runtime
+            .project_reputation("builders_guild", EntityId::new(1))
+            .expect("projection");
+        assert_eq!(v2.policy_version, 2);
+        assert_eq!(v2.stance, ReputationStance::Insufficient);
+        // History unchanged: completion Event still present.
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_CRAFTING_PROCESS_COMPLETED)
+        );
+    }
+
+    #[test]
     fn control_transfer_moves_authorization_between_players() {
         let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
         for (action_id, account, name) in [
