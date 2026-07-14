@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nexus-core",
+    "crates/nexus-events",
+    "crates/nexus-domain",
+    "crates/nexus-runtime",
+    "crates/nexus-testing",
+    "crates/nexus-cli",
+    "apps/living-world",
+]
+default-members = [
+    "crates/nexus-core",
+    "crates/nexus-events",
+    "crates/nexus-domain",
+    "crates/nexus-runtime",
+    "crates/nexus-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/local/nexus"
+rust-version = "1.85"
+
+[workspace.dependencies]
+nexus-core = { path = "crates/nexus-core" }
+nexus-events = { path = "crates/nexus-events" }
+nexus-domain = { path = "crates/nexus-domain" }
+nexus-runtime = { path = "crates/nexus-runtime" }
+nexus-testing = { path = "crates/nexus-testing" }
+
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+doc_markdown = "allow"

@@ -1,0 +1,21 @@
+[package]
+name = "nexus-cli"
+description = "Headless Nexus command-line entrypoint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "nexus"
+path = "src/main.rs"
+
+[dependencies]
+nexus-core.workspace = true
+nexus-domain.workspace = true
+nexus-runtime.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

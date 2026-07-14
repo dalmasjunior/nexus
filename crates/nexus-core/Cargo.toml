@@ -1,0 +1,14 @@
+[package]
+name = "nexus-core"
+description = "Foundational types, errors, and conventions for the Nexus runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "nexus-testing"
+description = "Shared test helpers for Nexus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+nexus-core.workspace = true
+nexus-domain.workspace = true
+nexus-runtime.workspace = true
+
+[lints]
+workspace = true

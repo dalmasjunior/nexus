@@ -1,0 +1,22 @@
+[package]
+name = "living-world"
+description = "Living World application built on the Nexus runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "living-world"
+path = "src/main.rs"
+
+[dependencies]
+nexus-core.workspace = true
+nexus-domain.workspace = true
+nexus-runtime.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

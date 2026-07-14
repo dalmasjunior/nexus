@@ -1,0 +1,14 @@
+[package]
+name = "nexus-domain"
+description = "Domain concepts for Nexus worlds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nexus-core.workspace = true
+nexus-events.workspace = true
+
+[lints]
+workspace = true

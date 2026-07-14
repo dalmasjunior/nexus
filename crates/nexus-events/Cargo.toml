@@ -1,0 +1,13 @@
+[package]
+name = "nexus-events"
+description = "Event model scaffolding for Nexus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nexus-core.workspace = true
+
+[lints]
+workspace = true

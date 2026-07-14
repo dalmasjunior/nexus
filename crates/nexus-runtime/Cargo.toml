@@ -1,0 +1,16 @@
+[package]
+name = "nexus-runtime"
+description = "Authoritative Nexus runtime orchestration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nexus-core.workspace = true
+nexus-domain.workspace = true
+nexus-events.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
