@@ -1,4 +1,7 @@
-//! Protocol messages for the first Client/runtime boundary.
+//! Observer-oriented protocol messages (Milestone 7).
+//!
+//! Wire transport remains newline-delimited JSON (`nexus-wire`). Message names
+//! follow the roadmap observer protocol surface.
 
 use serde::{Deserialize, Serialize};
 
@@ -6,71 +9,155 @@ use serde::{Deserialize, Serialize};
 pub const PROTOCOL_NAME: &str = "nexus-wire";
 
 /// Protocol version spoken by this crate.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Messages sent by Clients to the runtime.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
-    /// Negotiate protocol compatibility.
+    /// `protocol.hello`
     Hello {
         /// Client protocol version.
         protocol_version: u32,
     },
-    /// Open an observer/actor Session.
+    /// `session.open`
     SessionOpen {
         /// Human-readable Client label for diagnostics.
         client_name: String,
+        /// Optional Observer identity to resume across reconnect.
+        #[serde(default)]
+        observer_id: Option<u64>,
     },
-    /// Request the current authorized projection snapshot.
-    QueryLook,
-    /// Submit a movement intention by Boundary name.
-    ActionMove {
+    /// `query.execute`
+    QueryExecute {
+        /// Client query correlation identity.
+        query_id: u64,
+        /// Stable query name (`look`, `action.outcome`).
+        query: String,
+        /// Optional Action identity for outcome resolution queries.
+        #[serde(default)]
+        action_id: Option<u64>,
+    },
+    /// `action.submit`
+    ActionSubmit {
         /// Client-chosen Action identity for idempotency.
         action_id: u64,
+        /// Submitted intention.
+        action: ClientAction,
+    },
+    /// `subscription.create`
+    SubscriptionCreate {
+        /// Client subscription identity.
+        subscription_id: u64,
+        /// Last observed projection revision cursor, if any.
+        #[serde(default)]
+        cursor: Option<u64>,
+    },
+    /// Convenience for lost Action response resolution.
+    ActionResolve {
+        /// Client Action identity previously submitted.
+        action_id: u64,
+    },
+    /// End the Session politely.
+    SessionClose,
+}
+
+/// Client Action payload for `action.submit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ClientAction {
+    /// Move the embodied Entity by Boundary name.
+    Move {
         /// Destination Boundary name.
         to_boundary: String,
         /// Expected projection/state revision.
         expected_revision: u64,
     },
-    /// End the Session politely.
-    SessionClose,
 }
 
 /// Messages sent by the runtime to Clients.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
-    /// Protocol negotiation accepted.
+    /// `protocol.hello` acknowledgement.
     HelloAck {
         /// Runtime protocol version.
         protocol_version: u32,
         /// Protocol name.
         protocol_name: String,
     },
-    /// Session established.
+    /// `session.open` acknowledgement.
     SessionOpened {
-        /// Opaque Session identity.
+        /// Opaque Session identity (connection-scoped).
         session_id: u64,
+        /// Stable Observer identity (survives reconnect).
+        observer_id: u64,
     },
-    /// Authorized World projection snapshot.
+    /// `subscription.create` acknowledgement.
+    SubscriptionCreated {
+        /// Client subscription identity.
+        subscription_id: u64,
+        /// Current subscription cursor (projection revision).
+        cursor: u64,
+    },
+    /// `projection.snapshot`
     ProjectionSnapshot {
+        /// Observer identity for this projection.
+        observer_id: u64,
         /// State revision represented by this projection.
         revision: u64,
-        /// Text projection suitable for terminal Clients.
+        /// Authorized textual Representation.
         text: String,
     },
-    /// Outcome of a submitted Action.
+    /// `projection.delta`
+    ProjectionDelta {
+        /// Observer identity for this projection.
+        observer_id: u64,
+        /// Exclusive starting revision.
+        from_revision: u64,
+        /// Inclusive ending revision.
+        to_revision: u64,
+        /// Authorized textual Representation at `to_revision`.
+        text: String,
+    },
+    /// `action.result`
     ActionResult {
         /// Action identity from the Client request.
         action_id: u64,
         /// Authoritative outcome.
         outcome: ActionOutcome,
     },
-    /// Protocol or authorization error.
+    /// `query.execute` result envelope.
+    QueryResult {
+        /// Query correlation identity.
+        query_id: u64,
+        /// Query-specific payload.
+        result: QueryResultBody,
+    },
+    /// `error.response`
     Error {
         /// Safe Client-facing message.
         message: String,
+    },
+}
+
+/// Body of a query result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QueryResultBody {
+    /// Look/query projection snapshot.
+    Projection {
+        /// Projection revision.
+        revision: u64,
+        /// Authorized text.
+        text: String,
+    },
+    /// Resolved Action outcome.
+    ActionOutcome {
+        /// Action identity.
+        action_id: u64,
+        /// Outcome, if known.
+        outcome: Option<ActionOutcome>,
     },
 }
 

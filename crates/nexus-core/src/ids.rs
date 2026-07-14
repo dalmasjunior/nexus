@@ -65,6 +65,10 @@ id_newtype!(
     /// Identifies a State Snapshot (never an Event).
     SnapshotId
 );
+id_newtype!(
+    /// Identifies an Observer of World projections.
+    ObserverId
+);
 
 /// Monotonic revision of authoritative World State.
 #[derive(

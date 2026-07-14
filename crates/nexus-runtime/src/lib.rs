@@ -7,6 +7,7 @@
 mod resolution;
 mod result;
 
+pub use nexus_persistence::{StoredActionOutcome, StoredObserver};
 pub use resolution::Runtime;
 pub use result::{AcceptedAction, ActionResult};
 

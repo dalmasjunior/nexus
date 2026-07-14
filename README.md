@@ -10,10 +10,10 @@ Living World is the first application on Nexus — the host process that keeps R
 
 ## Status
 
-Horizon II through Milestone 6.
+Horizon II through Milestone 7.
 
-- World host exposes EARST only through the wire protocol
-- Terminal Client connects remotely (left stable for now)
+- World host exposes EARST through the observer protocol (`nexus-wire` v2)
+- Terminal Client connects remotely with Lens-filtered projections
 - Topology: `village ↔ forest`
 - Movement Actions are validated by the runtime
 - World Time advances on the host without Clients (`NEXUS_TICK_MS`)
@@ -21,6 +21,7 @@ Horizon II through Milestone 6.
 - Durable Event journal (SQLite) survives process stop/restart
 - Snapshots accelerate reconstruction; corrupt Snapshots fall back safely
 - Durable schedules recover after downtime (catch-up); cancellation is explicit
+- Observers, subscriptions, projection deltas, and Action resolve after reconnect
 
 ## Architecture
 

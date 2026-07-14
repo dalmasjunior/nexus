@@ -11,8 +11,8 @@ pub mod result;
 
 pub use error::NexusError;
 pub use ids::{
-    ActionId, BoundaryId, EntityId, EventId, Revision, ScheduleId, SnapshotId, StreamId, WorldId,
-    WorldTime,
+    ActionId, BoundaryId, EntityId, EventId, ObserverId, Revision, ScheduleId, SnapshotId,
+    StreamId, WorldId, WorldTime,
 };
 pub use result::NexusResult;
 

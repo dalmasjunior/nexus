@@ -1,10 +1,11 @@
-//! Network Client session for the Nexus wire protocol.
+//! Network Client session for the Nexus observer protocol.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 
 use nexus_protocol::{
-    ActionOutcome, ClientMessage, PROTOCOL_VERSION, ServerMessage, decode_line, encode_line,
+    ActionOutcome, ClientAction, ClientMessage, PROTOCOL_VERSION, QueryResultBody, ServerMessage,
+    decode_line, encode_line,
 };
 
 /// Connected Client session against an authoritative World host.
@@ -12,6 +13,9 @@ pub struct ClientSession {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
     next_action_id: u64,
+    next_query_id: u64,
+    next_subscription_id: u64,
+    observer_id: Option<u64>,
     last_revision: u64,
     last_projection: Option<String>,
 }
@@ -25,6 +29,9 @@ impl ClientSession {
             reader: BufReader::new(stream),
             writer,
             next_action_id: 1,
+            next_query_id: 1,
+            next_subscription_id: 1,
+            observer_id: None,
             last_revision: 0,
             last_projection: None,
         })
@@ -32,6 +39,15 @@ impl ClientSession {
 
     /// Performs Hello + SessionOpen and stores the initial projection.
     pub fn handshake(&mut self, client_name: &str) -> std::io::Result<()> {
+        self.handshake_resume(client_name, None)
+    }
+
+    /// Handshake that may resume a durable Observer identity.
+    pub fn handshake_resume(
+        &mut self,
+        client_name: &str,
+        observer_id: Option<u64>,
+    ) -> std::io::Result<()> {
         self.send(&ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
         })?;
@@ -49,9 +65,15 @@ impl ClientSession {
 
         self.send(&ClientMessage::SessionOpen {
             client_name: client_name.into(),
+            observer_id,
         })?;
         match self.recv()? {
-            ServerMessage::SessionOpened { .. } => {}
+            ServerMessage::SessionOpened {
+                observer_id: assigned,
+                ..
+            } => {
+                self.observer_id = Some(assigned);
+            }
             ServerMessage::Error { message } => {
                 return Err(std::io::Error::other(message));
             }
@@ -66,27 +88,88 @@ impl ClientSession {
         Ok(())
     }
 
+    /// Returns the durable Observer identity for this Session.
+    #[must_use]
+    pub const fn observer_id(&self) -> Option<u64> {
+        self.observer_id
+    }
+
     /// Returns the latest projection text.
     #[must_use]
     pub fn last_projection(&self) -> Option<&str> {
         self.last_projection.as_deref()
     }
 
-    /// Requests a fresh projection snapshot.
+    /// Returns the latest projection revision cursor.
+    #[must_use]
+    pub const fn last_revision(&self) -> u64 {
+        self.last_revision
+    }
+
+    /// Requests a fresh projection through `query.execute`.
     pub fn look(&mut self) -> std::io::Result<&str> {
-        self.send(&ClientMessage::QueryLook)?;
-        self.await_projection()?;
+        let query_id = self.next_query_id;
+        self.next_query_id += 1;
+        self.send(&ClientMessage::QueryExecute {
+            query_id,
+            query: "look".into(),
+            action_id: None,
+        })?;
+        match self.recv()? {
+            ServerMessage::QueryResult {
+                query_id: response_id,
+                result: QueryResultBody::Projection { revision, text },
+            } if response_id == query_id => {
+                self.last_revision = revision;
+                self.last_projection = Some(text);
+            }
+            ServerMessage::Error { message } => return Err(std::io::Error::other(message)),
+            other => {
+                return Err(std::io::Error::other(format!(
+                    "unexpected look response: {other:?}"
+                )));
+            }
+        }
         Ok(self.last_projection.as_deref().unwrap_or(""))
+    }
+
+    /// Creates a subscription and resynchronizes from an optional cursor.
+    pub fn subscribe(&mut self, cursor: Option<u64>) -> std::io::Result<u64> {
+        let subscription_id = self.next_subscription_id;
+        self.next_subscription_id += 1;
+        self.send(&ClientMessage::SubscriptionCreate {
+            subscription_id,
+            cursor,
+        })?;
+        let created_cursor = match self.recv()? {
+            ServerMessage::SubscriptionCreated {
+                subscription_id: response_id,
+                cursor,
+            } if response_id == subscription_id => cursor,
+            ServerMessage::Error { message } => return Err(std::io::Error::other(message)),
+            other => {
+                return Err(std::io::Error::other(format!(
+                    "unexpected subscription response: {other:?}"
+                )));
+            }
+        };
+        let needs_projection = cursor.is_none_or(|value| value < created_cursor);
+        if needs_projection {
+            self.await_projection()?;
+        }
+        Ok(created_cursor)
     }
 
     /// Submits a movement intention by Boundary name.
     pub fn go(&mut self, destination: &str) -> std::io::Result<ActionOutcome> {
         let action_id = self.next_action_id;
         self.next_action_id += 1;
-        self.send(&ClientMessage::ActionMove {
+        self.send(&ClientMessage::ActionSubmit {
             action_id,
-            to_boundary: destination.into(),
-            expected_revision: self.last_revision,
+            action: ClientAction::Move {
+                to_boundary: destination.into(),
+                expected_revision: self.last_revision,
+            },
         })?;
 
         let outcome = loop {
@@ -95,8 +178,14 @@ impl ClientSession {
                     action_id: response_id,
                     outcome,
                 } if response_id == action_id => break outcome,
-                ServerMessage::ProjectionSnapshot { revision, text } => {
+                ServerMessage::ProjectionSnapshot { revision, text, .. } => {
                     self.last_revision = revision;
+                    self.last_projection = Some(text);
+                }
+                ServerMessage::ProjectionDelta {
+                    to_revision, text, ..
+                } => {
+                    self.last_revision = to_revision;
                     self.last_projection = Some(text);
                 }
                 ServerMessage::Error { message } => {
@@ -111,29 +200,55 @@ impl ClientSession {
         };
 
         if matches!(outcome, ActionOutcome::Accepted | ActionOutcome::Duplicate) {
-            // Host sends an updated projection after accepted movement.
-            let _ = self.await_projection();
+            let _ = self.try_absorb_projection();
         }
         Ok(outcome)
     }
 
-    /// Lists are not fetched from the host yet; Clients only see projections.
+    /// Resolves a potentially lost Action response.
+    pub fn resolve_action(&mut self, action_id: u64) -> std::io::Result<ActionOutcome> {
+        self.send(&ClientMessage::ActionResolve { action_id })?;
+        match self.recv()? {
+            ServerMessage::ActionResult {
+                action_id: response_id,
+                outcome,
+            } if response_id == action_id => Ok(outcome),
+            ServerMessage::Error { message } => Err(std::io::Error::other(message)),
+            other => Err(std::io::Error::other(format!(
+                "unexpected resolve response: {other:?}"
+            ))),
+        }
+    }
+
+    /// Closes the Session politely.
     pub fn close(&mut self) -> std::io::Result<()> {
         self.send(&ClientMessage::SessionClose)
     }
 
     fn await_projection(&mut self) -> std::io::Result<()> {
         match self.recv()? {
-            ServerMessage::ProjectionSnapshot { revision, text } => {
+            ServerMessage::ProjectionSnapshot { revision, text, .. } => {
                 self.last_revision = revision;
+                self.last_projection = Some(text);
+                Ok(())
+            }
+            ServerMessage::ProjectionDelta {
+                to_revision, text, ..
+            } => {
+                self.last_revision = to_revision;
                 self.last_projection = Some(text);
                 Ok(())
             }
             ServerMessage::Error { message } => Err(std::io::Error::other(message)),
             other => Err(std::io::Error::other(format!(
-                "expected projection snapshot, got {other:?}"
+                "expected projection, got {other:?}"
             ))),
         }
+    }
+
+    fn try_absorb_projection(&mut self) -> std::io::Result<()> {
+        // Non-blocking style is unavailable on BufReader; rely on host sending projection next.
+        self.await_projection()
     }
 
     fn send(&mut self, message: &ClientMessage) -> std::io::Result<()> {

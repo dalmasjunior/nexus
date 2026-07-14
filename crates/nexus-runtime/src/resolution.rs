@@ -5,17 +5,18 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nexus_core::{
-    ActionId, BoundaryId, EntityId, EventId, NexusError, NexusResult, Revision, ScheduleId,
-    SnapshotId, StreamId, WorldId, WorldTime,
+    ActionId, BoundaryId, EntityId, EventId, NexusError, NexusResult, ObserverId, Revision,
+    ScheduleId, SnapshotId, StreamId, WorldId, WorldTime,
 };
 use nexus_domain::{
-    Action, CatchUpPolicy, EntityKind, SAPLING_MATURATION_DELAY, ScheduleKind, ScheduleRecord,
-    ScheduleStatus, SnapshotRecord, WorldState, apply_event, rebuild_from_snapshot, rebuild_world,
+    Action, CatchUpPolicy, EntityKind, Lens, SAPLING_MATURATION_DELAY, ScheduleKind,
+    ScheduleRecord, ScheduleStatus, SnapshotRecord, WorldState, apply_event, rebuild_from_snapshot,
+    rebuild_world,
 };
 use nexus_events::{
     AppendBatch, DomainEvent, EventJournal, EventRecord, EventStore, PersistedActionOutcome,
 };
-use nexus_persistence::SqliteEventJournal;
+use nexus_persistence::{SqliteEventJournal, StoredActionOutcome, StoredObserver};
 use tracing::{info, instrument};
 
 use crate::result::{AcceptedAction, ActionResult};
@@ -229,6 +230,53 @@ impl Runtime {
                 "catch-up advance rejected: {reason}"
             ))),
         }
+    }
+
+    /// Creates a durable Observer with the given Lens.
+    pub fn create_observer(&mut self, client_name: &str, lens: &Lens) -> NexusResult<ObserverId> {
+        let Some(journal) = self.journal.as_mut() else {
+            return Err(NexusError::Persistence(
+                "observer requires durable journal".into(),
+            ));
+        };
+        let observer_id = journal.next_observer_id()?;
+        journal.create_observer(observer_id, client_name, lens)?;
+        Ok(observer_id)
+    }
+
+    /// Loads a durable Observer.
+    pub fn get_observer(&self, observer_id: ObserverId) -> NexusResult<Option<StoredObserver>> {
+        let Some(journal) = &self.journal else {
+            return Ok(None);
+        };
+        journal.get_observer(observer_id)
+    }
+
+    /// Remembers a Client Action outcome for lost-response recovery.
+    pub fn remember_observer_action(
+        &mut self,
+        observer_id: ObserverId,
+        client_action_id: u64,
+        outcome: &StoredActionOutcome,
+    ) -> NexusResult<()> {
+        let Some(journal) = self.journal.as_mut() else {
+            return Err(NexusError::Persistence(
+                "observer action requires durable journal".into(),
+            ));
+        };
+        journal.remember_observer_action(observer_id, client_action_id, outcome)
+    }
+
+    /// Resolves a remembered Observer Action outcome.
+    pub fn observer_action_outcome(
+        &self,
+        observer_id: ObserverId,
+        client_action_id: u64,
+    ) -> NexusResult<Option<StoredActionOutcome>> {
+        let Some(journal) = &self.journal else {
+            return Ok(None);
+        };
+        journal.observer_action_outcome(observer_id, client_action_id)
     }
 
     /// Persists a World-scoped Snapshot at the current Event position.

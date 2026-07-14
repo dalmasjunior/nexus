@@ -9,7 +9,7 @@
 
 mod sqlite;
 
-pub use sqlite::SqliteEventJournal;
+pub use sqlite::{SqliteEventJournal, StoredActionOutcome, StoredObserver};
 
 /// Crate identity used by dependents to verify workspace linkage.
 pub const CRATE_NAME: &str = "nexus-persistence";

@@ -4,19 +4,46 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nexus_core::{
-    ActionId, EventId, NexusError, NexusResult, ScheduleId, SnapshotId, StreamId, WorldId,
-    WorldTime,
+    ActionId, EventId, NexusError, NexusResult, ObserverId, ScheduleId, SnapshotId, StreamId,
+    WorldId, WorldTime,
 };
 use nexus_domain::{
-    DurableSchedule, ScheduleKind, ScheduleStatus, SnapshotRecord, SnapshotScope, WorldState,
+    DurableSchedule, Lens, ScheduleKind, ScheduleStatus, SnapshotRecord, SnapshotScope, WorldState,
 };
 use nexus_events::{AppendBatch, DomainEvent, EventJournal, EventRecord, PersistedActionOutcome};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 /// Durable Event journal persisted in a SQLite database file.
 pub struct SqliteEventJournal {
     conn: Connection,
+}
+
+/// Persisted Observer record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredObserver {
+    /// Observer identity.
+    pub observer_id: ObserverId,
+    /// Creating Client label.
+    pub client_name: String,
+    /// Authorized Lens.
+    pub lens: Lens,
+}
+
+/// Durable Client Action outcome for Observer recovery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StoredActionOutcome {
+    /// Accepted.
+    Accepted,
+    /// Duplicate replay.
+    Duplicate,
+    /// Rejected.
+    Rejected {
+        /// Reason.
+        reason: String,
+    },
 }
 
 impl SqliteEventJournal {
@@ -87,6 +114,18 @@ impl SqliteEventJournal {
                 world_id INTEGER PRIMARY KEY,
                 world_time INTEGER NOT NULL,
                 wall_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS observers (
+                observer_id INTEGER PRIMARY KEY,
+                client_name TEXT NOT NULL,
+                lens_json TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS observer_actions (
+                observer_id INTEGER NOT NULL,
+                client_action_id INTEGER NOT NULL,
+                outcome_json TEXT NOT NULL,
+                PRIMARY KEY (observer_id, client_action_id)
             );
             ",
         )
@@ -187,6 +226,123 @@ impl SqliteEventJournal {
             return Err(NexusError::NotFound("world time anchor"));
         }
         Ok(())
+    }
+
+    /// Creates a durable Observer record.
+    pub fn create_observer(
+        &mut self,
+        observer_id: ObserverId,
+        client_name: &str,
+        lens: &Lens,
+    ) -> NexusResult<()> {
+        let lens_json = serde_json::to_string(lens)
+            .map_err(|error| NexusError::Persistence(format!("serialize lens: {error}")))?;
+        self.conn
+            .execute(
+                "
+                INSERT INTO observers (observer_id, client_name, lens_json, created_at_ms)
+                VALUES (?1, ?2, ?3, ?4)
+                ",
+                params![observer_id.get(), client_name, lens_json, now_ms()],
+            )
+            .map_err(|error| NexusError::Persistence(format!("insert observer: {error}")))?;
+        Ok(())
+    }
+
+    /// Loads an Observer by identity.
+    pub fn get_observer(&self, observer_id: ObserverId) -> NexusResult<Option<StoredObserver>> {
+        self.conn
+            .query_row(
+                "
+                SELECT observer_id, client_name, lens_json
+                FROM observers
+                WHERE observer_id = ?1
+                ",
+                params![observer_id.get()],
+                |row| {
+                    let lens_json: String = row.get(2)?;
+                    let lens: Lens = serde_json::from_str(&lens_json).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            2,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?;
+                    Ok(StoredObserver {
+                        observer_id: ObserverId::new(row.get(0)?),
+                        client_name: row.get(1)?,
+                        lens,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| NexusError::Persistence(format!("get observer: {error}")))
+    }
+
+    /// Returns the next Observer identity to allocate.
+    pub fn next_observer_id(&self) -> NexusResult<ObserverId> {
+        let max: u64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(observer_id), 0) FROM observers",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| NexusError::Persistence(format!("next observer id: {error}")))?;
+        Ok(ObserverId::new(max + 1))
+    }
+
+    /// Persists a Client Action outcome for an Observer (lost-response recovery).
+    pub fn remember_observer_action(
+        &mut self,
+        observer_id: ObserverId,
+        client_action_id: u64,
+        outcome: &StoredActionOutcome,
+    ) -> NexusResult<()> {
+        let outcome_json = serde_json::to_string(outcome)
+            .map_err(|error| NexusError::Persistence(format!("serialize outcome: {error}")))?;
+        self.conn
+            .execute(
+                "
+                INSERT INTO observer_actions (observer_id, client_action_id, outcome_json)
+                VALUES (?1, ?2, ?3)
+                ON CONFLICT(observer_id, client_action_id) DO NOTHING
+                ",
+                params![observer_id.get(), client_action_id, outcome_json],
+            )
+            .map_err(|error| {
+                NexusError::Persistence(format!("remember observer action: {error}"))
+            })?;
+        Ok(())
+    }
+
+    /// Resolves a previously remembered Observer Action outcome.
+    pub fn observer_action_outcome(
+        &self,
+        observer_id: ObserverId,
+        client_action_id: u64,
+    ) -> NexusResult<Option<StoredActionOutcome>> {
+        let row = self
+            .conn
+            .query_row(
+                "
+                SELECT outcome_json
+                FROM observer_actions
+                WHERE observer_id = ?1 AND client_action_id = ?2
+                ",
+                params![observer_id.get(), client_action_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| {
+                NexusError::Persistence(format!("observer action outcome: {error}"))
+            })?;
+        let Some(outcome_json) = row else {
+            return Ok(None);
+        };
+        let outcome = serde_json::from_str(&outcome_json)
+            .map_err(|error| NexusError::Persistence(format!("decode outcome: {error}")))?;
+        Ok(Some(outcome))
     }
 
     fn schedules_by_status(

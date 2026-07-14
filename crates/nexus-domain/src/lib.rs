@@ -6,6 +6,7 @@
 
 mod action;
 mod entity;
+mod observer;
 mod reduce;
 mod schedule;
 mod snapshot;
@@ -14,6 +15,7 @@ mod world;
 
 pub use action::{Action, SAPLING_MATURATION_DELAY};
 pub use entity::{EntityKind, EntityLifecycle, EntityRecord};
+pub use observer::Lens;
 pub use reduce::{apply_event, rebuild_from_snapshot, rebuild_world};
 pub use schedule::{CatchUpPolicy, DurableSchedule, ScheduleKind, ScheduleRecord, ScheduleStatus};
 pub use snapshot::{
