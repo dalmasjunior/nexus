@@ -95,6 +95,26 @@ pub enum ClientAction {
     },
     /// Observe the nearest active Crafting Process for Knowledge only.
     ObserveShelterBuild,
+    /// Create a village Market Offer for carried wood.
+    CreateBarterOffer,
+    /// Accept a Market Offer with carried wood as payment.
+    AcceptOffer {
+        /// Offer Entity identity.
+        offer_id: u64,
+        /// When true, defer payment as Debt.
+        #[serde(default)]
+        deferred: bool,
+    },
+    /// Cancel an open Market Offer.
+    CancelOffer {
+        /// Offer Entity identity.
+        offer_id: u64,
+    },
+    /// Repay an outstanding Debt.
+    RepayDebt {
+        /// Debt Entity identity.
+        debt_id: u64,
+    },
 }
 
 /// Messages sent by the runtime to Clients.

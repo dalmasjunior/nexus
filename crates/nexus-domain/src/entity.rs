@@ -25,6 +25,10 @@ pub enum EntityKind {
     CraftingProcess,
     /// Persistent crafted shelter output (Milestone 9).
     Shelter,
+    /// Open Market barter Offer (Milestone 12).
+    MarketOffer,
+    /// Deferred payment obligation (Milestone 12).
+    Debt,
 }
 
 /// Materialized Entity state.

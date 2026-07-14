@@ -210,6 +210,30 @@ impl ClientSession {
         self.submit_action(ClientAction::ObserveShelterBuild)
     }
 
+    /// Creates a village Market Offer for carried wood.
+    pub fn offer_wood(&mut self) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::CreateBarterOffer)
+    }
+
+    /// Accepts a Market Offer, optionally deferring payment.
+    pub fn accept_offer(
+        &mut self,
+        offer_id: u64,
+        deferred: bool,
+    ) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::AcceptOffer { offer_id, deferred })
+    }
+
+    /// Cancels an open Market Offer.
+    pub fn cancel_offer(&mut self, offer_id: u64) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::CancelOffer { offer_id })
+    }
+
+    /// Repays an outstanding Debt.
+    pub fn repay_debt(&mut self, debt_id: u64) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::RepayDebt { debt_id })
+    }
+
     fn submit_action(&mut self, action: ClientAction) -> std::io::Result<ActionOutcome> {
         let action_id = self.next_action_id;
         self.next_action_id += 1;

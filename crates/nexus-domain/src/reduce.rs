@@ -7,6 +7,7 @@ use nexus_events::{DomainEvent, EventRecord};
 
 use crate::entity::{EntityKind, EntityRecord};
 use crate::knowledge::KnowledgeSource;
+use crate::market::{DebtRecord, MarketOfferRecord};
 use crate::player::{ControlGrant, PersonaRecord, PlayerRecord};
 use crate::reputation::{PrivateReputationNote, ReputationPolicy};
 use crate::schedule::{ScheduleKind, ScheduleRecord};
@@ -238,6 +239,80 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             *boundary_id,
             *quality,
         ),
+        DomainEvent::OfferCreated {
+            world_id,
+            offer_id,
+            offerer_id,
+            offered_batch_id,
+            requested_kind,
+            boundary_id,
+        } => apply_offer_created(
+            state,
+            event,
+            *world_id,
+            *offer_id,
+            *offerer_id,
+            *offered_batch_id,
+            requested_kind,
+            *boundary_id,
+        ),
+        DomainEvent::OfferAccepted {
+            world_id, offer_id, ..
+        }
+        | DomainEvent::OfferCancelled { world_id, offer_id } => {
+            apply_offer_closed(state, event, *world_id, *offer_id)
+        }
+        DomainEvent::HoldingTransferred {
+            world_id,
+            batch_id,
+            from_holder_id,
+            to_holder_id,
+        } => apply_holding_transferred(
+            state,
+            event,
+            *world_id,
+            *batch_id,
+            *from_holder_id,
+            *to_holder_id,
+        ),
+        DomainEvent::ExchangeCompleted { world_id, .. } => {
+            let world = require_world(state, *world_id)?;
+            touch(world, event);
+            Ok(())
+        }
+        DomainEvent::DebtCreated {
+            world_id,
+            debt_id,
+            debtor_id,
+            creditor_id,
+            owed_batch_id,
+            schedule_id,
+            due_at,
+            boundary_id,
+        } => apply_debt_created(
+            state,
+            event,
+            *world_id,
+            *debt_id,
+            *debtor_id,
+            *creditor_id,
+            *owed_batch_id,
+            *schedule_id,
+            *due_at,
+            *boundary_id,
+        ),
+        DomainEvent::DebtRepaid {
+            world_id,
+            debt_id,
+            schedule_id,
+            ..
+        }
+        | DomainEvent::DebtDefaulted {
+            world_id,
+            debt_id,
+            schedule_id,
+            ..
+        } => apply_debt_closed(state, event, *world_id, *debt_id, *schedule_id),
     }
 }
 
@@ -313,6 +388,8 @@ fn apply_world_created(
         holdings: BTreeMap::new(),
         reputation_policies: BTreeMap::new(),
         private_reputation_notes: Vec::new(),
+        market_offers: BTreeMap::new(),
+        debts: BTreeMap::new(),
     });
     Ok(())
 }
@@ -856,6 +933,155 @@ fn apply_crafting_completed(
     let key = (initiator_id, recipe_id.to_owned());
     let count = world.practice_counts.get(&key).copied().unwrap_or(0);
     world.practice_counts.insert(key, count.saturating_add(1));
+    touch(world, event);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_offer_created(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    offer_id: nexus_core::EntityId,
+    offerer_id: nexus_core::EntityId,
+    offered_batch_id: nexus_core::EntityId,
+    requested_kind: &str,
+    boundary_id: nexus_core::BoundaryId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if world.contains_entity(offer_id) {
+        return Err(NexusError::Invariant("duplicate offer identity"));
+    }
+    world.entities.insert(
+        offer_id,
+        EntityRecord::active(offer_id, "offer", EntityKind::MarketOffer, boundary_id),
+    );
+    world.market_offers.insert(
+        offer_id,
+        MarketOfferRecord {
+            offer_id,
+            offerer_id,
+            offered_batch_id,
+            requested_kind: requested_kind.into(),
+            boundary_id,
+        },
+    );
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_offer_closed(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    offer_id: nexus_core::EntityId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    world
+        .entities
+        .remove(&offer_id)
+        .ok_or(NexusError::Invariant("closed offer entity missing"))?;
+    world
+        .market_offers
+        .remove(&offer_id)
+        .ok_or(NexusError::Invariant("closed offer terms missing"))?;
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_holding_transferred(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    batch_id: nexus_core::EntityId,
+    from_holder_id: nexus_core::EntityId,
+    to_holder_id: nexus_core::EntityId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    let Some(holder) = world.holdings.get(&batch_id).copied() else {
+        return Err(NexusError::Invariant("transferred holding missing"));
+    };
+    if holder != from_holder_id {
+        return Err(NexusError::Invariant("holding transfer from mismatch"));
+    }
+    let to_boundary = world
+        .entities
+        .get(&to_holder_id)
+        .map(|holder| holder.boundary_id);
+    world.holdings.insert(batch_id, to_holder_id);
+    if let (Some(boundary_id), Some(batch)) = (to_boundary, world.entities.get_mut(&batch_id)) {
+        batch.boundary_id = boundary_id;
+    }
+    touch(world, event);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_debt_created(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    debt_id: nexus_core::EntityId,
+    debtor_id: nexus_core::EntityId,
+    creditor_id: nexus_core::EntityId,
+    owed_batch_id: nexus_core::EntityId,
+    schedule_id: nexus_core::ScheduleId,
+    due_at: nexus_core::WorldTime,
+    boundary_id: nexus_core::BoundaryId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if world.contains_entity(debt_id) {
+        return Err(NexusError::Invariant("duplicate debt identity"));
+    }
+    world.entities.insert(
+        debt_id,
+        EntityRecord::active(debt_id, "debt", EntityKind::Debt, boundary_id),
+    );
+    world.debts.insert(
+        debt_id,
+        DebtRecord {
+            debt_id,
+            debtor_id,
+            creditor_id,
+            owed_batch_id,
+            schedule_id,
+            boundary_id,
+        },
+    );
+    world.schedules.insert(
+        schedule_id,
+        ScheduleRecord {
+            id: schedule_id,
+            due_at,
+            kind: ScheduleKind::DebtDue {
+                debt_id,
+                debtor_id,
+                creditor_id,
+                owed_batch_id,
+            },
+        },
+    );
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_debt_closed(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    debt_id: nexus_core::EntityId,
+    schedule_id: nexus_core::ScheduleId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    world
+        .entities
+        .remove(&debt_id)
+        .ok_or(NexusError::Invariant("closed debt entity missing"))?;
+    world
+        .debts
+        .remove(&debt_id)
+        .ok_or(NexusError::Invariant("closed debt terms missing"))?;
+    world.schedules.remove(&schedule_id);
     touch(world, event);
     Ok(())
 }

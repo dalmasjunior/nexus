@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::entity::EntityRecord;
 use crate::knowledge::KnowledgeSource;
+use crate::market::{DebtRecord, MarketOfferRecord};
 use crate::player::{ControlGrant, PersonaRecord, PlayerRecord};
 use crate::reputation::{PrivateReputationNote, ReputationPolicy};
 use crate::schedule::ScheduleRecord;
@@ -59,6 +60,12 @@ pub struct WorldState {
     /// Private reputation notes (never public Lens).
     #[serde(default)]
     pub private_reputation_notes: Vec<PrivateReputationNote>,
+    /// Open Market Offers keyed by Offer Entity identity.
+    #[serde(default)]
+    pub market_offers: BTreeMap<EntityId, MarketOfferRecord>,
+    /// Outstanding Debts keyed by Debt Entity identity.
+    #[serde(default)]
+    pub debts: BTreeMap<EntityId, DebtRecord>,
 }
 
 impl WorldState {

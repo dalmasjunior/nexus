@@ -50,6 +50,22 @@ pub const EVENT_REPUTATION_POLICY_REGISTERED: &str = "reputation.policy_register
 pub const EVENT_REPUTATION_POLICY_VERSION_PUBLISHED: &str = "reputation.policy_version_published";
 /// Stable type name for [`DomainEvent::PrivateReputationNoteRecorded`].
 pub const EVENT_PRIVATE_REPUTATION_NOTE_RECORDED: &str = "reputation.private_note_recorded";
+/// Stable type name for [`DomainEvent::OfferCreated`].
+pub const EVENT_OFFER_CREATED: &str = "market.offer_created";
+/// Stable type name for [`DomainEvent::OfferAccepted`].
+pub const EVENT_OFFER_ACCEPTED: &str = "market.offer_accepted";
+/// Stable type name for [`DomainEvent::OfferCancelled`].
+pub const EVENT_OFFER_CANCELLED: &str = "market.offer_cancelled";
+/// Stable type name for [`DomainEvent::HoldingTransferred`].
+pub const EVENT_HOLDING_TRANSFERRED: &str = "holding.transferred";
+/// Stable type name for [`DomainEvent::ExchangeCompleted`].
+pub const EVENT_EXCHANGE_COMPLETED: &str = "market.exchange_completed";
+/// Stable type name for [`DomainEvent::DebtCreated`].
+pub const EVENT_DEBT_CREATED: &str = "market.debt_created";
+/// Stable type name for [`DomainEvent::DebtRepaid`].
+pub const EVENT_DEBT_REPAID: &str = "market.debt_repaid";
+/// Stable type name for [`DomainEvent::DebtDefaulted`].
+pub const EVENT_DEBT_DEFAULTED: &str = "market.debt_defaulted";
 
 /// Payload schema version for Event envelopes.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
@@ -327,6 +343,116 @@ pub enum DomainEvent {
         /// Opaque label.
         label: String,
     },
+    /// A Market barter Offer was created.
+    OfferCreated {
+        /// World identity.
+        world_id: WorldId,
+        /// Offer Entity identity.
+        offer_id: EntityId,
+        /// Offerer Entity.
+        offerer_id: EntityId,
+        /// Offered batch identity.
+        offered_batch_id: EntityId,
+        /// Requested kind token.
+        requested_kind: String,
+        /// Market Boundary.
+        boundary_id: BoundaryId,
+    },
+    /// A Market Offer was accepted.
+    OfferAccepted {
+        /// World identity.
+        world_id: WorldId,
+        /// Offer Entity identity.
+        offer_id: EntityId,
+        /// Acceptor Entity.
+        acceptor_id: EntityId,
+        /// Whether payment was deferred as Debt.
+        deferred: bool,
+        /// Payment / owed batch identity.
+        payment_batch_id: EntityId,
+    },
+    /// A Market Offer was cancelled before acceptance.
+    OfferCancelled {
+        /// World identity.
+        world_id: WorldId,
+        /// Offer Entity identity.
+        offer_id: EntityId,
+    },
+    /// Holding of a material batch transferred between Entities.
+    HoldingTransferred {
+        /// World identity.
+        world_id: WorldId,
+        /// Batch identity.
+        batch_id: EntityId,
+        /// Previous holder.
+        from_holder_id: EntityId,
+        /// New holder.
+        to_holder_id: EntityId,
+    },
+    /// A barter exchange fully settled (both legs transferred).
+    ExchangeCompleted {
+        /// World identity.
+        world_id: WorldId,
+        /// Offer that settled.
+        offer_id: EntityId,
+        /// Batch transferred from offerer.
+        offered_batch_id: EntityId,
+        /// Batch transferred from acceptor.
+        payment_batch_id: EntityId,
+        /// Offerer Entity.
+        offerer_id: EntityId,
+        /// Acceptor Entity.
+        acceptor_id: EntityId,
+    },
+    /// A deferred Debt obligation was created.
+    DebtCreated {
+        /// World identity.
+        world_id: WorldId,
+        /// Debt Entity identity.
+        debt_id: EntityId,
+        /// Debtor Entity.
+        debtor_id: EntityId,
+        /// Creditor Entity.
+        creditor_id: EntityId,
+        /// Batch owed on repay.
+        owed_batch_id: EntityId,
+        /// Due schedule identity.
+        schedule_id: ScheduleId,
+        /// Due World Time.
+        due_at: WorldTime,
+        /// Boundary where Debt was created.
+        boundary_id: BoundaryId,
+    },
+    /// A Debt was repaid.
+    DebtRepaid {
+        /// World identity.
+        world_id: WorldId,
+        /// Debt Entity identity.
+        debt_id: EntityId,
+        /// Cleared schedule identity.
+        schedule_id: ScheduleId,
+        /// Batch transferred to creditor.
+        owed_batch_id: EntityId,
+        /// Debtor Entity.
+        debtor_id: EntityId,
+        /// Creditor Entity.
+        creditor_id: EntityId,
+    },
+    /// A Debt defaulted after due reevaluation.
+    DebtDefaulted {
+        /// World identity.
+        world_id: WorldId,
+        /// Debt Entity identity.
+        debt_id: EntityId,
+        /// Completed schedule identity.
+        schedule_id: ScheduleId,
+        /// Debtor Entity (reputation subject).
+        debtor_id: EntityId,
+        /// Creditor Entity.
+        creditor_id: EntityId,
+        /// Unpaid batch identity.
+        owed_batch_id: EntityId,
+    },
 }
 
 fn default_knowledge_source() -> String {
@@ -370,6 +496,14 @@ impl DomainEvent {
                 EVENT_REPUTATION_POLICY_VERSION_PUBLISHED
             }
             Self::PrivateReputationNoteRecorded { .. } => EVENT_PRIVATE_REPUTATION_NOTE_RECORDED,
+            Self::OfferCreated { .. } => EVENT_OFFER_CREATED,
+            Self::OfferAccepted { .. } => EVENT_OFFER_ACCEPTED,
+            Self::OfferCancelled { .. } => EVENT_OFFER_CANCELLED,
+            Self::HoldingTransferred { .. } => EVENT_HOLDING_TRANSFERRED,
+            Self::ExchangeCompleted { .. } => EVENT_EXCHANGE_COMPLETED,
+            Self::DebtCreated { .. } => EVENT_DEBT_CREATED,
+            Self::DebtRepaid { .. } => EVENT_DEBT_REPAID,
+            Self::DebtDefaulted { .. } => EVENT_DEBT_DEFAULTED,
         }
     }
 }

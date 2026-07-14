@@ -39,6 +39,7 @@ impl WorldState {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn project_embodied(&self, entity_name: &str) -> String {
         let Some(body) = self
             .entities
@@ -91,14 +92,35 @@ impl WorldState {
             .values()
             .filter(|entity| entity.boundary_id == body.boundary_id && entity.id != body.id)
         {
-            if entity.kind == crate::entity::EntityKind::Shelter {
-                let quality = self.shelter_quality.get(&entity.id).copied().unwrap_or(1);
-                lines.push(format!(
-                    "  - {} ({:?}) quality={quality}",
-                    entity.name, entity.kind
-                ));
-            } else {
-                lines.push(format!("  - {} ({:?})", entity.name, entity.kind));
+            match entity.kind {
+                crate::entity::EntityKind::Shelter => {
+                    let quality = self.shelter_quality.get(&entity.id).copied().unwrap_or(1);
+                    lines.push(format!(
+                        "  - {} ({:?}) quality={quality}",
+                        entity.name, entity.kind
+                    ));
+                }
+                crate::entity::EntityKind::MarketOffer => {
+                    if let Some(offer) = self.market_offers.get(&entity.id) {
+                        lines.push(format!(
+                            "  - offer {} batch={} wants={}",
+                            entity.id, offer.offered_batch_id, offer.requested_kind
+                        ));
+                    } else {
+                        lines.push(format!("  - {} ({:?})", entity.name, entity.kind));
+                    }
+                }
+                crate::entity::EntityKind::Debt => {
+                    if let Some(debt) = self.debts.get(&entity.id) {
+                        lines.push(format!(
+                            "  - debt {} owes {} to {}",
+                            entity.id, debt.owed_batch_id, debt.creditor_id
+                        ));
+                    } else {
+                        lines.push(format!("  - {} ({:?})", entity.name, entity.kind));
+                    }
+                }
+                _ => lines.push(format!("  - {} ({:?})", entity.name, entity.kind)),
             }
         }
         let practice = self.practice_count(body.id, crate::action::RECIPE_SHELTER_V1);

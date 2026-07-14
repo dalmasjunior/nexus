@@ -1,6 +1,6 @@
 //! Authoritative Nexus runtime orchestration.
 //!
-//! Milestones 1–9: EARST, durability, Player control, and crafting vertical slice.
+//! Milestones 1–12: EARST, durability, Player control, crafting, reputation, market.
 
 #![forbid(unsafe_code)]
 
@@ -45,13 +45,15 @@ mod tests {
         AccountId, ActionId, BoundaryId, EntityId, PlayerId, Revision, WorldId, WorldTime,
     };
     use nexus_domain::{
-        Action, CatchUpPolicy, EntityKind, RECIPE_SHELTER_V1, SAPLING_MATURATION_DELAY,
-        SHELTER_BUILD_DELAY, ScheduleStatus,
+        Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, RECIPE_SHELTER_V1, ReputationStance,
+        SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY, ScheduleStatus,
     };
     use nexus_events::{
         EVENT_CRAFTING_PROCESS_CANCELLED, EVENT_CRAFTING_PROCESS_COMPLETED,
-        EVENT_CRAFTING_PROCESS_STARTED, EVENT_ENTITY_CONTROL_GRANTED, EVENT_ENTITY_CONTROL_REVOKED,
-        EVENT_ENTITY_CREATED, EVENT_ENTITY_MOVED, EVENT_PLAYER_CREATED,
+        EVENT_CRAFTING_PROCESS_STARTED, EVENT_DEBT_CREATED, EVENT_DEBT_DEFAULTED,
+        EVENT_DEBT_REPAID, EVENT_ENTITY_CONTROL_GRANTED, EVENT_ENTITY_CONTROL_REVOKED,
+        EVENT_ENTITY_CREATED, EVENT_ENTITY_MOVED, EVENT_EXCHANGE_COMPLETED,
+        EVENT_HOLDING_TRANSFERRED, EVENT_OFFER_ACCEPTED, EVENT_OFFER_CREATED, EVENT_PLAYER_CREATED,
         EVENT_RECIPE_KNOWLEDGE_ACQUIRED, EVENT_SAPLING_MATURED, EVENT_SAPLING_PLANTED,
         EVENT_SCHEDULE_CANCELLED, EVENT_SCHEDULE_VOIDED, EVENT_TREE_HARVESTED, EVENT_WORLD_CREATED,
         EVENT_WORLD_TIME_ADVANCED,
@@ -1274,6 +1276,489 @@ mod tests {
         let state = runtime.state().expect("state");
         assert!(!state.player_controls(PlayerId::new(1), EntityId::new(1)));
         assert!(state.player_controls(PlayerId::new(2), EntityId::new(1)));
+    }
+
+    fn move_to(runtime: &mut Runtime, entity_id: EntityId, to_boundary_id: BoundaryId) {
+        let state = runtime.state().expect("state");
+        let Some(entity) = state.entities.get(&entity_id) else {
+            panic!("entity missing");
+        };
+        if entity.boundary_id == to_boundary_id {
+            return;
+        }
+        let revision = state.revision;
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::MoveEntity {
+                    action_id,
+                    entity_id,
+                    to_boundary_id,
+                    expected_revision: revision,
+                    initiated_by: None,
+                })
+                .expect("move")
+                .is_accepted()
+        );
+    }
+
+    fn harvest_wood_for(runtime: &mut Runtime, harvester_id: EntityId) -> EntityId {
+        let has_tree = runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .any(|entity| entity.kind == EntityKind::Tree);
+        let has_sapling = runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .any(|entity| entity.kind == EntityKind::Sapling);
+        if !has_tree && !has_sapling {
+            let plant_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::PlantSapling {
+                        action_id: plant_id,
+                        name: "market-oak".into(),
+                    })
+                    .expect("plant")
+                    .is_accepted()
+            );
+        }
+        if !runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .any(|entity| entity.kind == EntityKind::Tree)
+        {
+            mature_bootstrap_tree(runtime);
+        }
+        move_to(runtime, harvester_id, BoundaryId::new(2));
+        let tree_id = runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .find(|entity| entity.kind == EntityKind::Tree)
+            .expect("tree")
+            .id;
+        let harvest_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::HarvestTree {
+                    action_id: harvest_id,
+                    tree_id,
+                    harvester_id,
+                    initiated_by: None,
+                })
+                .expect("harvest")
+                .is_accepted()
+        );
+        runtime
+            .state()
+            .expect("state")
+            .batches_held_by(harvester_id)
+            .into_iter()
+            .next()
+            .expect("wood")
+    }
+
+    fn create_trader(runtime: &mut Runtime) -> EntityId {
+        let create_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::CreateEntity {
+                    action_id: create_id,
+                    name: "trader".into(),
+                })
+                .expect("trader")
+                .is_accepted()
+        );
+        runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .find(|entity| entity.name == "trader")
+            .expect("trader entity")
+            .id
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn market_barter_settles_and_rejects_double_accept() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        let traveler = EntityId::new(1);
+        let trader = create_trader(&mut runtime);
+        let offered = harvest_wood_for(&mut runtime, traveler);
+        move_to(&mut runtime, traveler, BoundaryId::new(1));
+        let payment = harvest_wood_for(&mut runtime, trader);
+        move_to(&mut runtime, trader, BoundaryId::new(1));
+
+        let offer_action = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::CreateBarterOffer {
+                    action_id: offer_action,
+                    offerer_id: traveler,
+                    offered_batch_id: offered,
+                    initiated_by: None,
+                })
+                .expect("offer")
+                .is_accepted()
+        );
+        let offer_id = *runtime
+            .state()
+            .expect("state")
+            .market_offers
+            .keys()
+            .next()
+            .expect("offer");
+
+        let accept_action = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AcceptOffer {
+                    action_id: accept_action,
+                    offer_id,
+                    acceptor_id: trader,
+                    payment_batch_id: payment,
+                    deferred: false,
+                    initiated_by: None,
+                })
+                .expect("accept")
+                .is_accepted()
+        );
+        let state = runtime.state().expect("state");
+        assert_eq!(state.holder_of(offered), Some(trader));
+        assert_eq!(state.holder_of(payment), Some(traveler));
+        assert!(state.market_offers.is_empty());
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_EXCHANGE_COMPLETED)
+        );
+
+        let action_id = runtime.next_action_id();
+        let reject = runtime
+            .submit(Action::AcceptOffer {
+                action_id,
+                offer_id,
+                acceptor_id: trader,
+                payment_batch_id: payment,
+                deferred: false,
+                initiated_by: None,
+            })
+            .expect("double accept");
+        assert!(matches!(
+            reject,
+            ActionResult::Rejected { reason } if reason == "offer does not exist"
+        ));
+    }
+
+    #[test]
+    fn market_accept_rejects_cross_boundary() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        let traveler = EntityId::new(1);
+        let trader = create_trader(&mut runtime);
+        let offered = harvest_wood_for(&mut runtime, traveler);
+        move_to(&mut runtime, traveler, BoundaryId::new(1));
+        let payment = harvest_wood_for(&mut runtime, trader);
+        // Leave acceptor in forest.
+        assert_eq!(
+            runtime
+                .state()
+                .expect("state")
+                .entities
+                .get(&trader)
+                .expect("trader")
+                .boundary_id,
+            BoundaryId::new(2)
+        );
+
+        let offer_action = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::CreateBarterOffer {
+                    action_id: offer_action,
+                    offerer_id: traveler,
+                    offered_batch_id: offered,
+                    initiated_by: None,
+                })
+                .expect("offer")
+                .is_accepted()
+        );
+        let offer_id = *runtime
+            .state()
+            .expect("state")
+            .market_offers
+            .keys()
+            .next()
+            .expect("offer");
+        let accept_action = runtime.next_action_id();
+        let rejected = runtime
+            .submit(Action::AcceptOffer {
+                action_id: accept_action,
+                offer_id,
+                acceptor_id: trader,
+                payment_batch_id: payment,
+                deferred: false,
+                initiated_by: None,
+            })
+            .expect("accept");
+        assert!(matches!(
+            rejected,
+            ActionResult::Rejected { reason } if reason == "accept requires market co-location"
+        ));
+        let _ = payment;
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn debt_repay_and_default_feed_reputation() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        runtime.ensure_builders_guild_policy().expect("guild");
+        let traveler = EntityId::new(1);
+        let trader = create_trader(&mut runtime);
+
+        // Immediate repay path first with a fresh pair of batches.
+        let offered = harvest_wood_for(&mut runtime, traveler);
+        move_to(&mut runtime, traveler, BoundaryId::new(1));
+        let payment = harvest_wood_for(&mut runtime, trader);
+        move_to(&mut runtime, trader, BoundaryId::new(1));
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::CreateBarterOffer {
+                    action_id,
+                    offerer_id: traveler,
+                    offered_batch_id: offered,
+                    initiated_by: None,
+                })
+                .expect("offer")
+                .is_accepted()
+        );
+        let offer_id = *runtime
+            .state()
+            .expect("state")
+            .market_offers
+            .keys()
+            .next()
+            .expect("offer");
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AcceptOffer {
+                    action_id,
+                    offer_id,
+                    acceptor_id: trader,
+                    payment_batch_id: payment,
+                    deferred: true,
+                    initiated_by: None,
+                })
+                .expect("deferred accept")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_DEBT_CREATED)
+        );
+        assert_eq!(
+            runtime.state().expect("state").holder_of(offered),
+            Some(trader)
+        );
+        assert_eq!(
+            runtime.state().expect("state").holder_of(payment),
+            Some(trader)
+        );
+        let debt_id = *runtime
+            .state()
+            .expect("state")
+            .debts
+            .keys()
+            .next()
+            .expect("debt");
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::RepayDebt {
+                    action_id,
+                    debt_id,
+                    payer_id: trader,
+                    initiated_by: None,
+                })
+                .expect("repay")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_DEBT_REPAID)
+        );
+        assert_eq!(
+            runtime.state().expect("state").holder_of(payment),
+            Some(traveler)
+        );
+        assert!(runtime.state().expect("state").debts.is_empty());
+
+        // Default path: new deferred debt, advance past due.
+        let offered2 = harvest_wood_for(&mut runtime, traveler);
+        move_to(&mut runtime, traveler, BoundaryId::new(1));
+        let payment2 = harvest_wood_for(&mut runtime, trader);
+        move_to(&mut runtime, trader, BoundaryId::new(1));
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::CreateBarterOffer {
+                    action_id,
+                    offerer_id: traveler,
+                    offered_batch_id: offered2,
+                    initiated_by: None,
+                })
+                .expect("offer2")
+                .is_accepted()
+        );
+        let offer2 = *runtime
+            .state()
+            .expect("state")
+            .market_offers
+            .keys()
+            .next()
+            .expect("offer2");
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AcceptOffer {
+                    action_id,
+                    offer_id: offer2,
+                    acceptor_id: trader,
+                    payment_batch_id: payment2,
+                    deferred: true,
+                    initiated_by: None,
+                })
+                .expect("deferred2")
+                .is_accepted()
+        );
+        let now = runtime.state().expect("state").clock.time.get();
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id,
+                    target: WorldTime::new(now + DEBT_DUE_DELAY),
+                })
+                .expect("default due")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_DEBT_DEFAULTED)
+        );
+        assert!(runtime.state().expect("state").debts.is_empty());
+        let projection = runtime
+            .project_reputation("builders_guild", trader)
+            .expect("projection");
+        assert_eq!(projection.stance, ReputationStance::Negative);
+        assert!(!projection.evidence_event_ids.is_empty());
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_OFFER_CREATED)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_OFFER_ACCEPTED)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_HOLDING_TRANSFERRED)
+        );
+    }
+
+    #[test]
+    fn market_offer_and_debt_survive_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("market.db");
+        let offer_id;
+        let debt_id;
+        let offered;
+        let payment;
+        {
+            let mut runtime =
+                Runtime::open_or_bootstrap_sqlite(&path, "seed", "traveler").expect("boot");
+            let traveler = EntityId::new(1);
+            let trader = create_trader(&mut runtime);
+            offered = harvest_wood_for(&mut runtime, traveler);
+            move_to(&mut runtime, traveler, BoundaryId::new(1));
+            payment = harvest_wood_for(&mut runtime, trader);
+            move_to(&mut runtime, trader, BoundaryId::new(1));
+            let offer_action = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::CreateBarterOffer {
+                        action_id: offer_action,
+                        offerer_id: traveler,
+                        offered_batch_id: offered,
+                        initiated_by: None,
+                    })
+                    .expect("offer")
+                    .is_accepted()
+            );
+            offer_id = *runtime
+                .state()
+                .expect("state")
+                .market_offers
+                .keys()
+                .next()
+                .expect("offer");
+            let accept_action = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::AcceptOffer {
+                        action_id: accept_action,
+                        offer_id,
+                        acceptor_id: trader,
+                        payment_batch_id: payment,
+                        deferred: true,
+                        initiated_by: None,
+                    })
+                    .expect("accept")
+                    .is_accepted()
+            );
+            debt_id = *runtime
+                .state()
+                .expect("state")
+                .debts
+                .keys()
+                .next()
+                .expect("debt");
+        }
+        let runtime = Runtime::open_sqlite(&path).expect("reopen");
+        let state = runtime.state().expect("state");
+        let trader_id = state
+            .entities
+            .values()
+            .find(|entity| entity.name == "trader")
+            .expect("trader")
+            .id;
+        assert!(state.debts.contains_key(&debt_id));
+        assert_eq!(state.holder_of(offered), Some(trader_id));
+        assert_eq!(state.holder_of(payment), Some(trader_id));
+        assert!(!state.market_offers.contains_key(&offer_id));
     }
 
     #[test]

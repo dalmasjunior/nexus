@@ -1,4 +1,4 @@
-//! EARST Resolution for Milestones 1–9.
+//! EARST Resolution for Milestones 1–12.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -9,10 +9,11 @@ use nexus_core::{
     PersonaId, PlayerId, Revision, ScheduleId, SnapshotId, StreamId, WorldId, WorldTime,
 };
 use nexus_domain::{
-    Action, CatchUpPolicy, EntityKind, Lens, RECIPE_SHELTER_V1, ReputationPolicy,
-    ReputationProjection, ReputationStance, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY,
-    ScheduleKind, ScheduleRecord, ScheduleStatus, SnapshotRecord, WorldState, apply_event,
-    rebuild_from_snapshot, rebuild_world, shelter_quality_from_practice,
+    Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, Lens, RECIPE_SHELTER_V1,
+    REQUESTED_KIND_WOOD, ReputationPolicy, ReputationProjection, ReputationStance,
+    SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY, ScheduleKind, ScheduleRecord, ScheduleStatus,
+    SnapshotRecord, WorldState, apply_event, rebuild_from_snapshot, rebuild_world,
+    shelter_quality_from_practice,
 };
 use nexus_events::{
     AppendBatch, DomainEvent, EventJournal, EventRecord, EventStore, PersistedActionOutcome,
@@ -604,6 +605,43 @@ impl Runtime {
                 label,
                 initiated_by,
             } => self.resolve_private_note(action_id, author_id, subject_id, label, initiated_by),
+            Action::CreateBarterOffer {
+                action_id,
+                offerer_id,
+                offered_batch_id,
+                initiated_by,
+            } => self.resolve_create_barter_offer(
+                action_id,
+                offerer_id,
+                offered_batch_id,
+                initiated_by,
+            ),
+            Action::AcceptOffer {
+                action_id,
+                offer_id,
+                acceptor_id,
+                payment_batch_id,
+                deferred,
+                initiated_by,
+            } => self.resolve_accept_offer(
+                action_id,
+                offer_id,
+                acceptor_id,
+                payment_batch_id,
+                deferred,
+                initiated_by,
+            ),
+            Action::CancelOffer {
+                action_id,
+                offer_id,
+                initiated_by,
+            } => self.resolve_cancel_offer(action_id, offer_id, initiated_by),
+            Action::RepayDebt {
+                action_id,
+                debt_id,
+                payer_id,
+                initiated_by,
+            } => self.resolve_repay_debt(action_id, debt_id, payer_id, initiated_by),
         }
     }
 
@@ -1093,7 +1131,7 @@ impl Runtime {
                         process_id: scheduled,
                         ..
                     } => *scheduled == process_id,
-                    ScheduleKind::MatureSapling { .. } => false,
+                    ScheduleKind::MatureSapling { .. } | ScheduleKind::DebtDue { .. } => false,
                 })
             else {
                 return self.reject(action_id, "process schedule missing");
@@ -1204,6 +1242,241 @@ impl Runtime {
         Ok(ActionResult::Accepted(accepted))
     }
 
+    fn resolve_create_barter_offer(
+        &mut self,
+        action_id: ActionId,
+        offerer_id: EntityId,
+        offered_batch_id: EntityId,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        if let Some(rejected) = self.require_control(initiated_by, offerer_id) {
+            return Ok(rejected);
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        let Some(offerer) = world.entities.get(&offerer_id) else {
+            return self.reject(action_id, "offerer does not exist");
+        };
+        let Some(village) = world.boundary_by_name("village") else {
+            return self.reject(action_id, "village boundary missing");
+        };
+        if offerer.boundary_id != village.id {
+            return self.reject(action_id, "offers require village market boundary");
+        }
+        let Some(batch) = world.entities.get(&offered_batch_id) else {
+            return self.reject(action_id, "offered batch does not exist");
+        };
+        if batch.kind != EntityKind::WoodBatch {
+            return self.reject(action_id, "entity is not a wood batch");
+        }
+        if world.holder_of(offered_batch_id) != Some(offerer_id) {
+            return self.reject(action_id, "offerer does not hold offered batch");
+        }
+        if world
+            .market_offers
+            .values()
+            .any(|offer| offer.offered_batch_id == offered_batch_id)
+        {
+            return self.reject(action_id, "batch already offered");
+        }
+        let world_id = world.world_id();
+        let boundary_id = village.id;
+        let offer_id = EntityId::new(self.allocate_entity_id());
+        let payload = DomainEvent::OfferCreated {
+            world_id,
+            offer_id,
+            offerer_id,
+            offered_batch_id,
+            requested_kind: REQUESTED_KIND_WOOD.into(),
+            boundary_id,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn resolve_accept_offer(
+        &mut self,
+        action_id: ActionId,
+        offer_id: EntityId,
+        acceptor_id: EntityId,
+        payment_batch_id: EntityId,
+        deferred: bool,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        if let Some(rejected) = self.require_control(initiated_by, acceptor_id) {
+            return Ok(rejected);
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        let Some(offer) = world.market_offers.get(&offer_id).cloned() else {
+            return self.reject(action_id, "offer does not exist");
+        };
+        let Some(acceptor) = world.entities.get(&acceptor_id) else {
+            return self.reject(action_id, "acceptor does not exist");
+        };
+        if acceptor.boundary_id != offer.boundary_id {
+            return self.reject(action_id, "accept requires market co-location");
+        }
+        let Some(offerer) = world.entities.get(&offer.offerer_id) else {
+            return self.reject(action_id, "offerer does not exist");
+        };
+        if offerer.boundary_id != offer.boundary_id {
+            return self.reject(action_id, "offerer left market boundary");
+        }
+        if offer.offerer_id == acceptor_id {
+            return self.reject(action_id, "cannot accept own offer");
+        }
+        if world.holder_of(offer.offered_batch_id) != Some(offer.offerer_id) {
+            return self.reject(action_id, "offered batch no longer held");
+        }
+        let Some(payment) = world.entities.get(&payment_batch_id) else {
+            return self.reject(action_id, "payment batch does not exist");
+        };
+        if !offer.accepts_kind(payment.kind) {
+            return self.reject(action_id, "payment kind does not match offer");
+        }
+        if world.holder_of(payment_batch_id) != Some(acceptor_id) {
+            return self.reject(action_id, "acceptor does not hold payment batch");
+        }
+        if payment_batch_id == offer.offered_batch_id {
+            return self.reject(action_id, "payment cannot be the offered batch");
+        }
+        if payment.boundary_id != offer.boundary_id {
+            return self.reject(action_id, "payment batch not at market");
+        }
+        let world_id = world.world_id();
+        let mut payloads = vec![
+            DomainEvent::HoldingTransferred {
+                world_id,
+                batch_id: offer.offered_batch_id,
+                from_holder_id: offer.offerer_id,
+                to_holder_id: acceptor_id,
+            },
+            DomainEvent::OfferAccepted {
+                world_id,
+                offer_id,
+                acceptor_id,
+                deferred,
+                payment_batch_id,
+            },
+        ];
+        if deferred {
+            let debt_id = EntityId::new(self.allocate_entity_id());
+            let schedule_id = ScheduleId::new(self.allocate_schedule_id());
+            let created_at = self.next_event_time();
+            let due_at = WorldTime::new(created_at.get() + DEBT_DUE_DELAY);
+            payloads.push(DomainEvent::DebtCreated {
+                world_id,
+                debt_id,
+                debtor_id: acceptor_id,
+                creditor_id: offer.offerer_id,
+                owed_batch_id: payment_batch_id,
+                schedule_id,
+                due_at,
+                boundary_id: offer.boundary_id,
+            });
+        } else {
+            payloads.push(DomainEvent::HoldingTransferred {
+                world_id,
+                batch_id: payment_batch_id,
+                from_holder_id: acceptor_id,
+                to_holder_id: offer.offerer_id,
+            });
+            payloads.push(DomainEvent::ExchangeCompleted {
+                world_id,
+                offer_id,
+                offered_batch_id: offer.offered_batch_id,
+                payment_batch_id,
+                offerer_id: offer.offerer_id,
+                acceptor_id,
+            });
+        }
+        let accepted = self.commit_many(action_id, world_id, payloads)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_cancel_offer(
+        &mut self,
+        action_id: ActionId,
+        offer_id: EntityId,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        let offerer_id = {
+            let Some(world) = self.state.as_ref() else {
+                return self.reject(action_id, "world does not exist");
+            };
+            let Some(offer) = world.market_offers.get(&offer_id) else {
+                return self.reject(action_id, "offer does not exist");
+            };
+            offer.offerer_id
+        };
+        if let Some(rejected) = self.require_control(initiated_by, offerer_id) {
+            return Ok(rejected);
+        }
+        let world_id = self.state.as_ref().expect("world").world_id();
+        let accepted = self.commit(
+            action_id,
+            world_id,
+            DomainEvent::OfferCancelled { world_id, offer_id },
+        )?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_repay_debt(
+        &mut self,
+        action_id: ActionId,
+        debt_id: EntityId,
+        payer_id: EntityId,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        if let Some(rejected) = self.require_control(initiated_by, payer_id) {
+            return Ok(rejected);
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        let Some(debt) = world.debts.get(&debt_id).cloned() else {
+            return self.reject(action_id, "debt does not exist");
+        };
+        if debt.debtor_id != payer_id {
+            return self.reject(action_id, "payer is not the debtor");
+        }
+        if world.holder_of(debt.owed_batch_id) != Some(payer_id) {
+            return self.reject(action_id, "debtor does not hold owed batch");
+        }
+        let Some(payer) = world.entities.get(&payer_id) else {
+            return self.reject(action_id, "payer does not exist");
+        };
+        let Some(creditor) = world.entities.get(&debt.creditor_id) else {
+            return self.reject(action_id, "creditor does not exist");
+        };
+        if payer.boundary_id != creditor.boundary_id {
+            return self.reject(action_id, "repay requires co-location");
+        }
+        let world_id = world.world_id();
+        let payloads = vec![
+            DomainEvent::HoldingTransferred {
+                world_id,
+                batch_id: debt.owed_batch_id,
+                from_holder_id: payer_id,
+                to_holder_id: debt.creditor_id,
+            },
+            DomainEvent::DebtRepaid {
+                world_id,
+                debt_id,
+                schedule_id: debt.schedule_id,
+                owed_batch_id: debt.owed_batch_id,
+                debtor_id: debt.debtor_id,
+                creditor_id: debt.creditor_id,
+            },
+        ];
+        let accepted = self.commit_many(action_id, world_id, payloads)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
     /// Ensures the Builders Guild reputation policy exists.
     pub fn ensure_builders_guild_policy(&mut self) -> NexusResult<()> {
         let Some(state) = self.state.as_ref() else {
@@ -1251,6 +1524,11 @@ impl Runtime {
                 {
                     saw_any = true;
                     score += policy.cancel_weight;
+                    evidence_ids.push(event.id);
+                }
+                DomainEvent::DebtDefaulted { debtor_id, .. } if *debtor_id == subject_id => {
+                    saw_any = true;
+                    score += policy.debt_default_weight;
                     evidence_ids.push(event.id);
                 }
                 _ => {}
@@ -1497,6 +1775,39 @@ impl Runtime {
         self.commit_at(action_id, world_id, payload, world_time)
     }
 
+    fn commit_many(
+        &mut self,
+        action_id: ActionId,
+        world_id: WorldId,
+        payloads: Vec<DomainEvent>,
+    ) -> NexusResult<AcceptedAction> {
+        let world_time = self.next_event_time();
+        let stream_id = self.store.stream_id();
+        let mut next_state = self.state.clone();
+        let mut events = Vec::new();
+        let mut event_ids = Vec::new();
+        let mut revision = self.store.revision();
+        for payload in payloads {
+            revision += 1;
+            let record = self.build_record(
+                action_id, world_id, stream_id, revision, world_time, payload,
+            );
+            apply_event(&mut next_state, &record)?;
+            event_ids.push(record.id);
+            events.push(record);
+        }
+        self.persist_and_apply(
+            events,
+            vec![PersistedActionOutcome::Accepted {
+                action_id,
+                event_ids: event_ids.clone(),
+            }],
+            next_state,
+        )?;
+        info!(%action_id, %world_time, count = event_ids.len(), "events committed");
+        Ok(AcceptedAction { event_ids })
+    }
+
     fn commit_at(
         &mut self,
         action_id: ActionId,
@@ -1709,6 +2020,35 @@ fn evaluate_schedule(
                     world_id,
                     schedule_id: schedule.id,
                     reason: "crafting process no longer present".into(),
+                },
+            }
+        }
+        ScheduleKind::DebtDue {
+            debt_id,
+            debtor_id,
+            creditor_id,
+            owed_batch_id,
+        } => {
+            let Some(world) = world else {
+                return DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "world missing".into(),
+                };
+            };
+            match world.entities.get(debt_id) {
+                Some(entity) if entity.kind == EntityKind::Debt => DomainEvent::DebtDefaulted {
+                    world_id,
+                    debt_id: *debt_id,
+                    schedule_id: schedule.id,
+                    debtor_id: *debtor_id,
+                    creditor_id: *creditor_id,
+                    owed_batch_id: *owed_batch_id,
+                },
+                _ => DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "debt no longer present".into(),
                 },
             }
         }

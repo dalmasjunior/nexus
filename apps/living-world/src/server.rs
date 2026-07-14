@@ -291,6 +291,19 @@ fn dispatch(
                 ClientAction::ObserveShelterBuild => {
                     submit_observe(host, observer, player, action_id)
                 }
+                ClientAction::CreateBarterOffer => {
+                    submit_create_offer(host, observer, player, action_id)
+                }
+                ClientAction::AcceptOffer {
+                    offer_id,
+                    deferred,
+                } => submit_accept_offer(host, observer, player, action_id, offer_id, deferred),
+                ClientAction::CancelOffer { offer_id } => {
+                    submit_cancel_offer(host, observer, player, action_id, offer_id)
+                }
+                ClientAction::RepayDebt { debt_id } => {
+                    submit_repay_debt(host, observer, player, action_id, debt_id)
+                }
             };
             send(
                 writer,
@@ -771,6 +784,143 @@ fn submit_observe(
         action_id: host.runtime.next_action_id(),
         observer_id: entity_id,
         process_id,
+        initiated_by: Some(player_id),
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_create_offer(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(offerer_id) = controlled_entity(state, player_id) else {
+        return ActionOutcome::Rejected {
+            reason: "player does not control entity".into(),
+        };
+    };
+    let Some(offered_batch_id) = state.batches_held_by(offerer_id).into_iter().next() else {
+        return ActionOutcome::Rejected {
+            reason: "offerer does not hold wood batch".into(),
+        };
+    };
+    let action = Action::CreateBarterOffer {
+        action_id: host.runtime.next_action_id(),
+        offerer_id,
+        offered_batch_id,
+        initiated_by: Some(player_id),
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_accept_offer(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+    offer_id: u64,
+    deferred: bool,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(acceptor_id) = controlled_entity(state, player_id) else {
+        return ActionOutcome::Rejected {
+            reason: "player does not control entity".into(),
+        };
+    };
+    let Some(payment_batch_id) = state.batches_held_by(acceptor_id).into_iter().next() else {
+        return ActionOutcome::Rejected {
+            reason: "acceptor does not hold wood batch".into(),
+        };
+    };
+    let action = Action::AcceptOffer {
+        action_id: host.runtime.next_action_id(),
+        offer_id: EntityId::new(offer_id),
+        acceptor_id,
+        payment_batch_id,
+        deferred,
+        initiated_by: Some(player_id),
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_cancel_offer(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+    offer_id: u64,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let action = Action::CancelOffer {
+        action_id: host.runtime.next_action_id(),
+        offer_id: EntityId::new(offer_id),
+        initiated_by: Some(player_id),
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_repay_debt(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+    debt_id: u64,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(debtor_entity) = controlled_entity(state, player_id) else {
+        return ActionOutcome::Rejected {
+            reason: "player does not control entity".into(),
+        };
+    };
+    let action = Action::RepayDebt {
+        action_id: host.runtime.next_action_id(),
+        debt_id: EntityId::new(debt_id),
+        payer_id: debtor_entity,
         initiated_by: Some(player_id),
     };
     let outcome = submit_action(&mut host, action);

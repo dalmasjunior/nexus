@@ -157,6 +157,53 @@ fn handle_command(session: &mut ClientSession, command: &str) -> CommandOutcome 
             );
             CommandOutcome::Continue
         }
+        "offer" => {
+            report_simple(
+                session.offer_wood(),
+                "posted wood offer at village market",
+                "cannot offer",
+            );
+            CommandOutcome::Continue
+        }
+        "accept" => {
+            let Some(offer_id) = parts.next().and_then(|value| value.parse::<u64>().ok()) else {
+                println!("usage: accept <offer_id> [deferred]");
+                return CommandOutcome::Continue;
+            };
+            let deferred = parts
+                .next()
+                .is_some_and(|value| value.eq_ignore_ascii_case("deferred"));
+            report_simple(
+                session.accept_offer(offer_id, deferred),
+                if deferred {
+                    "accepted offer with deferred debt"
+                } else {
+                    "accepted offer"
+                },
+                "cannot accept",
+            );
+            CommandOutcome::Continue
+        }
+        "cancel-offer" => {
+            let Some(offer_id) = parts.next().and_then(|value| value.parse::<u64>().ok()) else {
+                println!("usage: cancel-offer <offer_id>");
+                return CommandOutcome::Continue;
+            };
+            report_simple(
+                session.cancel_offer(offer_id),
+                "cancelled offer",
+                "cannot cancel offer",
+            );
+            CommandOutcome::Continue
+        }
+        "repay" => {
+            let Some(debt_id) = parts.next().and_then(|value| value.parse::<u64>().ok()) else {
+                println!("usage: repay <debt_id>");
+                return CommandOutcome::Continue;
+            };
+            report_simple(session.repay_debt(debt_id), "repaid debt", "cannot repay");
+            CommandOutcome::Continue
+        }
         "quit" | "exit" | "q" => CommandOutcome::Quit,
         "events" => {
             println!("event history is owned by the World host; Clients receive projections only");
@@ -193,6 +240,10 @@ fn print_help() {
     println!("  cancel-build    interrupt the Process (materials stay consumed)");
     println!("  teach <id>      teach shelter recipe to another Entity");
     println!("  observe         watch an active build for Knowledge only");
+    println!("  offer           post carried wood as a village Market Offer");
+    println!("  accept <id> [deferred]  accept a Market Offer");
+    println!("  cancel-offer <id>       cancel your open Offer");
+    println!("  repay <id>      repay an outstanding Debt");
     println!("  resolve <id>    resolve a previously submitted Action outcome");
     println!("  help            show this help");
     println!("  quit            disconnect the Client");

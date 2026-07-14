@@ -27,6 +27,17 @@ pub enum ScheduleKind {
         /// Recipe identity for provenance.
         recipe_id: String,
     },
+    /// Reevaluate whether a Debt has defaulted.
+    DebtDue {
+        /// Debt Entity under evaluation.
+        debt_id: EntityId,
+        /// Debtor recorded for reputation evidence.
+        debtor_id: EntityId,
+        /// Creditor awaiting payment.
+        creditor_id: EntityId,
+        /// Batch that remained unpaid.
+        owed_batch_id: EntityId,
+    },
 }
 
 /// Lifecycle status of a durable schedule.

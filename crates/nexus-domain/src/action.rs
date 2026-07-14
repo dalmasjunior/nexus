@@ -1,4 +1,4 @@
-//! Domain Actions for Milestones 1–9.
+//! Domain Actions for Milestones 1–12.
 
 use nexus_core::{
     AccountId, ActionId, BoundaryId, EntityId, PlayerId, Revision, ScheduleId, WorldTime,
@@ -10,8 +10,14 @@ pub const SAPLING_MATURATION_DELAY: u64 = 3;
 /// World Time units required to complete a shelter build Process.
 pub const SHELTER_BUILD_DELAY: u64 = 3;
 
+/// World Time units before an unpaid Debt defaults.
+pub const DEBT_DUE_DELAY: u64 = 3;
+
 /// Hardcoded Recipe identity for the Milestone 9 shelter vertical slice.
 pub const RECIPE_SHELTER_V1: &str = "shelter_v1";
+
+/// Requested barter kind token for WoodBatch Offers.
+pub const REQUESTED_KIND_WOOD: &str = "WoodBatch";
 
 /// Requested changes submitted to Resolution.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,6 +220,52 @@ pub enum Action {
         /// External initiating Player when Client-authorized.
         initiated_by: Option<PlayerId>,
     },
+    /// Create a village Market barter Offer for a held WoodBatch.
+    CreateBarterOffer {
+        /// Action identity.
+        action_id: ActionId,
+        /// Entity publishing the Offer.
+        offerer_id: EntityId,
+        /// Held batch being offered.
+        offered_batch_id: EntityId,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
+    /// Accept an open Market Offer, optionally deferring payment as Debt.
+    AcceptOffer {
+        /// Action identity.
+        action_id: ActionId,
+        /// Offer Entity to accept.
+        offer_id: EntityId,
+        /// Entity accepting the Offer.
+        acceptor_id: EntityId,
+        /// Held batch used as payment (immediate or owed).
+        payment_batch_id: EntityId,
+        /// When true, transfer offered goods now and create Debt for payment.
+        deferred: bool,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
+    /// Cancel an open Market Offer before acceptance.
+    CancelOffer {
+        /// Action identity.
+        action_id: ActionId,
+        /// Offer Entity to cancel.
+        offer_id: EntityId,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
+    /// Repay an outstanding Debt by transferring the owed batch.
+    RepayDebt {
+        /// Action identity.
+        action_id: ActionId,
+        /// Debt Entity to repay.
+        debt_id: EntityId,
+        /// Entity paying (must be the debtor).
+        payer_id: EntityId,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
 }
 
 impl Action {
@@ -241,7 +293,11 @@ impl Action {
             | Self::ObserveShelterBuild { action_id, .. }
             | Self::RegisterBuildersGuildPolicy { action_id, .. }
             | Self::PublishReputationPolicyVersion { action_id, .. }
-            | Self::RecordPrivateReputationNote { action_id, .. } => *action_id,
+            | Self::RecordPrivateReputationNote { action_id, .. }
+            | Self::CreateBarterOffer { action_id, .. }
+            | Self::AcceptOffer { action_id, .. }
+            | Self::CancelOffer { action_id, .. }
+            | Self::RepayDebt { action_id, .. } => *action_id,
         }
     }
 }

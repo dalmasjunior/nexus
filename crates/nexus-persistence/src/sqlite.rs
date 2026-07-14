@@ -466,6 +466,7 @@ impl SqliteEventJournal {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     fn project_schedule(tx: &Transaction<'_>, event: &EventRecord) -> NexusResult<()> {
         match &event.payload {
             DomainEvent::SaplingPlanted {
@@ -514,8 +515,34 @@ impl SqliteEventJournal {
                     event.commit_position,
                 )?;
             }
+            DomainEvent::DebtCreated {
+                world_id,
+                debt_id,
+                debtor_id,
+                creditor_id,
+                owed_batch_id,
+                schedule_id,
+                due_at,
+                ..
+            } => {
+                let kind = ScheduleKind::DebtDue {
+                    debt_id: *debt_id,
+                    debtor_id: *debtor_id,
+                    creditor_id: *creditor_id,
+                    owed_batch_id: *owed_batch_id,
+                };
+                Self::insert_pending_schedule(
+                    tx,
+                    *schedule_id,
+                    *world_id,
+                    *due_at,
+                    &kind,
+                    event.commit_position,
+                )?;
+            }
             DomainEvent::SaplingMatured { schedule_id, .. }
-            | DomainEvent::CraftingProcessCompleted { schedule_id, .. } => {
+            | DomainEvent::CraftingProcessCompleted { schedule_id, .. }
+            | DomainEvent::DebtDefaulted { schedule_id, .. } => {
                 Self::set_schedule_status(
                     tx,
                     *schedule_id,
@@ -532,7 +559,8 @@ impl SqliteEventJournal {
                 )?;
             }
             DomainEvent::ScheduleCancelled { schedule_id, .. }
-            | DomainEvent::CraftingProcessCancelled { schedule_id, .. } => {
+            | DomainEvent::CraftingProcessCancelled { schedule_id, .. }
+            | DomainEvent::DebtRepaid { schedule_id, .. } => {
                 Self::set_schedule_status(
                     tx,
                     *schedule_id,
