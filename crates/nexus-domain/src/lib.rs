@@ -15,7 +15,7 @@ mod world;
 pub use action::{Action, SAPLING_MATURATION_DELAY};
 pub use entity::{EntityKind, EntityLifecycle, EntityRecord};
 pub use reduce::{apply_event, rebuild_from_snapshot, rebuild_world};
-pub use schedule::{ScheduleKind, ScheduleRecord};
+pub use schedule::{CatchUpPolicy, DurableSchedule, ScheduleKind, ScheduleRecord, ScheduleStatus};
 pub use snapshot::{
     SNAPSHOT_RULE_VERSION, SNAPSHOT_SCHEMA_VERSION, SnapshotRecord, SnapshotScope,
     canonical_state_hash,

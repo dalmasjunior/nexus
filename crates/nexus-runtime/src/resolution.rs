@@ -1,4 +1,4 @@
-//! EARST Resolution for Milestones 1–5.
+//! EARST Resolution for Milestones 1–6.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -9,8 +9,8 @@ use nexus_core::{
     SnapshotId, StreamId, WorldId, WorldTime,
 };
 use nexus_domain::{
-    Action, EntityKind, SAPLING_MATURATION_DELAY, ScheduleKind, SnapshotRecord, WorldState,
-    apply_event, rebuild_from_snapshot, rebuild_world,
+    Action, CatchUpPolicy, EntityKind, SAPLING_MATURATION_DELAY, ScheduleKind, ScheduleRecord,
+    ScheduleStatus, SnapshotRecord, WorldState, apply_event, rebuild_from_snapshot, rebuild_world,
 };
 use nexus_events::{
     AppendBatch, DomainEvent, EventJournal, EventRecord, EventStore, PersistedActionOutcome,
@@ -54,10 +54,18 @@ impl Runtime {
         }
     }
 
-    /// Opens a durable Runtime from SQLite, reconstructing State when history exists.
+    /// Opens a durable Runtime from SQLite without downtime catch-up.
     pub fn open_sqlite(path: impl AsRef<Path>) -> NexusResult<Self> {
+        Self::open_sqlite_with_catch_up(path, CatchUpPolicy::None)
+    }
+
+    /// Opens a durable Runtime and applies the given downtime catch-up policy.
+    pub fn open_sqlite_with_catch_up(
+        path: impl AsRef<Path>,
+        catch_up: CatchUpPolicy,
+    ) -> NexusResult<Self> {
         let journal = SqliteEventJournal::open(path)?;
-        Self::from_journal(journal)
+        Self::from_journal(journal, catch_up)
     }
 
     /// Opens a durable Runtime, bootstrapping a playable World when the journal is empty.
@@ -66,7 +74,22 @@ impl Runtime {
         world_name: &str,
         entity_name: &str,
     ) -> NexusResult<Self> {
-        let mut runtime = Self::open_sqlite(path)?;
+        Self::open_or_bootstrap_sqlite_with_catch_up(
+            path,
+            world_name,
+            entity_name,
+            CatchUpPolicy::None,
+        )
+    }
+
+    /// Opens or bootstraps a durable Runtime with an explicit catch-up policy.
+    pub fn open_or_bootstrap_sqlite_with_catch_up(
+        path: impl AsRef<Path>,
+        world_name: &str,
+        entity_name: &str,
+        catch_up: CatchUpPolicy,
+    ) -> NexusResult<Self> {
+        let mut runtime = Self::open_sqlite_with_catch_up(path, catch_up)?;
         if runtime.state.is_none() {
             runtime.submit(Action::CreateWorld {
                 action_id: ActionId::new(1),
@@ -85,7 +108,7 @@ impl Runtime {
         Ok(runtime)
     }
 
-    fn from_journal(journal: SqliteEventJournal) -> NexusResult<Self> {
+    fn from_journal(journal: SqliteEventJournal, catch_up: CatchUpPolicy) -> NexusResult<Self> {
         let stream_id = StreamId::new(1);
         let events = journal.read_stream(stream_id)?;
         let (state, next_snapshot_id) = if events.is_empty() {
@@ -151,7 +174,7 @@ impl Runtime {
             }
         }
 
-        Ok(Self {
+        let mut runtime = Self {
             store: EventStore::from_events(stream_id, events),
             state,
             journal: Some(journal),
@@ -163,7 +186,49 @@ impl Runtime {
             next_action_id,
             next_snapshot_id,
             action_results,
-        })
+        };
+        runtime.recover_after_downtime(catch_up)?;
+        Ok(runtime)
+    }
+
+    /// Recovers overdue schedules after process downtime according to policy.
+    pub fn recover_after_downtime(&mut self, catch_up: CatchUpPolicy) -> NexusResult<()> {
+        let CatchUpPolicy::WallClock { tick_ms, max_ticks } = catch_up else {
+            return Ok(());
+        };
+        let Some(world_id) = self.world_id() else {
+            return Ok(());
+        };
+        let Some(journal) = &self.journal else {
+            return Ok(());
+        };
+        let Some((_anchored_time, wall_ms)) = journal.world_time_anchor(world_id)? else {
+            return Ok(());
+        };
+        let current = self
+            .state
+            .as_ref()
+            .map(|state| state.clock.time)
+            .unwrap_or_default();
+        let elapsed = now_ms().saturating_sub(wall_ms);
+        let ticks = (elapsed / tick_ms).min(max_ticks);
+        if ticks == 0 {
+            info!("no wall-clock catch-up ticks required");
+            return Ok(());
+        }
+        let target = WorldTime::new(current.get().saturating_add(ticks));
+        info!(
+            ticks,
+            target = target.get(),
+            "catching up world time after downtime"
+        );
+        let action_id = self.next_action_id();
+        match self.submit(Action::AdvanceTime { action_id, target })? {
+            ActionResult::Accepted(_) | ActionResult::Duplicate(_) => Ok(()),
+            ActionResult::Rejected { reason } => Err(NexusError::Persistence(format!(
+                "catch-up advance rejected: {reason}"
+            ))),
+        }
     }
 
     /// Persists a World-scoped Snapshot at the current Event position.
@@ -322,6 +387,10 @@ impl Runtime {
             Action::AdvanceTime { action_id, target } => {
                 self.resolve_advance_time(action_id, target)
             }
+            Action::CancelSchedule {
+                action_id,
+                schedule_id,
+            } => self.resolve_cancel_schedule(action_id, schedule_id),
         }
     }
 
@@ -516,14 +585,7 @@ impl Runtime {
             event_ids: event_ids.clone(),
         });
 
-        let due: Vec<_> = working
-            .as_ref()
-            .expect("world after advance")
-            .schedules
-            .values()
-            .filter(|schedule| schedule.due_at <= target)
-            .cloned()
-            .collect();
+        let due = self.pending_due_schedules(world_id, target)?;
 
         let mut evaluation_results = Vec::new();
         for schedule in due {
@@ -565,6 +627,67 @@ impl Runtime {
             self.action_results.insert(evaluation_action, result);
         }
         Ok(ActionResult::Accepted(AcceptedAction { event_ids }))
+    }
+
+    fn resolve_cancel_schedule(
+        &mut self,
+        action_id: ActionId,
+        schedule_id: ScheduleId,
+    ) -> NexusResult<ActionResult> {
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        if !world.schedules.contains_key(&schedule_id) {
+            return self.reject(action_id, "schedule does not exist");
+        }
+        if let Some(journal) = &self.journal {
+            match journal.get_schedule(schedule_id)? {
+                Some(schedule) if schedule.status.is_pending() => {}
+                Some(_) => return self.reject(action_id, "schedule is not pending"),
+                None => {
+                    return Err(NexusError::Invariant(
+                        "pending state schedule missing from durable repository",
+                    ));
+                }
+            }
+        }
+        let world_id = world.world_id();
+        let accepted = self.commit(
+            action_id,
+            world_id,
+            DomainEvent::ScheduleCancelled {
+                world_id,
+                schedule_id,
+            },
+        )?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn pending_due_schedules(
+        &self,
+        world_id: WorldId,
+        as_of: WorldTime,
+    ) -> NexusResult<Vec<ScheduleRecord>> {
+        if let Some(journal) = &self.journal {
+            let durable = journal.due_schedules(world_id, as_of)?;
+            return Ok(durable
+                .into_iter()
+                .filter(|schedule| schedule.status == ScheduleStatus::Pending)
+                .map(|schedule| schedule.as_pending_record())
+                .collect());
+        }
+        Ok(self
+            .state
+            .as_ref()
+            .map(|state| {
+                state
+                    .schedules
+                    .values()
+                    .filter(|schedule| schedule.due_at <= as_of)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     fn reject(&mut self, action_id: ActionId, reason: &'static str) -> NexusResult<ActionResult> {

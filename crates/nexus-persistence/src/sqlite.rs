@@ -3,8 +3,13 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nexus_core::{ActionId, EventId, NexusError, NexusResult, SnapshotId, StreamId, WorldId};
-use nexus_domain::{SnapshotRecord, SnapshotScope, WorldState};
+use nexus_core::{
+    ActionId, EventId, NexusError, NexusResult, ScheduleId, SnapshotId, StreamId, WorldId,
+    WorldTime,
+};
+use nexus_domain::{
+    DurableSchedule, ScheduleKind, ScheduleStatus, SnapshotRecord, SnapshotScope, WorldState,
+};
 use nexus_events::{AppendBatch, DomainEvent, EventJournal, EventRecord, PersistedActionOutcome};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tracing::{info, warn};
@@ -68,11 +73,344 @@ impl SqliteEventJournal {
             );
             CREATE INDEX IF NOT EXISTS idx_snapshots_world
                 ON snapshots (world_id, included_commit_position DESC, snapshot_id DESC);
+            CREATE TABLE IF NOT EXISTS schedules (
+                schedule_id INTEGER PRIMARY KEY,
+                world_id INTEGER NOT NULL,
+                due_at INTEGER NOT NULL,
+                kind_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                updated_commit_position INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_schedules_due
+                ON schedules (world_id, status, due_at);
+            CREATE TABLE IF NOT EXISTS world_time_anchor (
+                world_id INTEGER PRIMARY KEY,
+                world_time INTEGER NOT NULL,
+                wall_ms INTEGER NOT NULL
+            );
             ",
         )
         .map_err(|error| NexusError::Persistence(format!("migrate sqlite: {error}")))?;
+        let mut journal = Self { conn };
+        journal.rebuild_schedule_projection_if_empty()?;
         info!(path = %path.display(), "opened sqlite event journal");
-        Ok(Self { conn })
+        Ok(journal)
+    }
+
+    /// Pending schedules due at or before `as_of`.
+    pub fn due_schedules(
+        &self,
+        world_id: WorldId,
+        as_of: WorldTime,
+    ) -> NexusResult<Vec<DurableSchedule>> {
+        self.schedules_by_status(world_id, ScheduleStatus::Pending, Some(as_of))
+    }
+
+    /// Lists schedules for a World, optionally filtered by status.
+    pub fn list_schedules(
+        &self,
+        world_id: WorldId,
+        status: Option<ScheduleStatus>,
+    ) -> NexusResult<Vec<DurableSchedule>> {
+        if let Some(status) = status {
+            return self.schedules_by_status(world_id, status, None);
+        }
+        let mut stmt = self
+            .conn
+            .prepare(
+                "
+                SELECT schedule_id, world_id, due_at, kind_json, status,
+                       updated_commit_position
+                FROM schedules
+                WHERE world_id = ?1
+                ORDER BY schedule_id ASC
+                ",
+            )
+            .map_err(|error| NexusError::Persistence(format!("prepare list_schedules: {error}")))?;
+        let rows = stmt
+            .query_map(params![world_id.get()], Self::map_schedule_row)
+            .map_err(|error| NexusError::Persistence(format!("query list_schedules: {error}")))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| NexusError::Persistence(format!("decode list_schedules: {error}")))
+    }
+
+    /// Returns one durable schedule by identity.
+    pub fn get_schedule(&self, schedule_id: ScheduleId) -> NexusResult<Option<DurableSchedule>> {
+        self.conn
+            .query_row(
+                "
+                SELECT schedule_id, world_id, due_at, kind_json, status, updated_commit_position
+                FROM schedules
+                WHERE schedule_id = ?1
+                ",
+                params![schedule_id.get()],
+                Self::map_schedule_row,
+            )
+            .optional()
+            .map_err(|error| NexusError::Persistence(format!("get schedule: {error}")))
+    }
+
+    /// Returns the wall-clock anchor used for downtime catch-up.
+    pub fn world_time_anchor(&self, world_id: WorldId) -> NexusResult<Option<(WorldTime, u64)>> {
+        self.conn
+            .query_row(
+                "
+                SELECT world_time, wall_ms
+                FROM world_time_anchor
+                WHERE world_id = ?1
+                ",
+                params![world_id.get()],
+                |row| Ok((WorldTime::new(row.get(0)?), row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| NexusError::Persistence(format!("world time anchor: {error}")))
+    }
+
+    /// Test helper: backdates the wall-clock anchor to simulate downtime.
+    pub fn backdate_world_time_anchor(
+        &mut self,
+        world_id: WorldId,
+        wall_ms: u64,
+    ) -> NexusResult<()> {
+        let changed = self
+            .conn
+            .execute(
+                "
+                UPDATE world_time_anchor
+                SET wall_ms = ?1
+                WHERE world_id = ?2
+                ",
+                params![wall_ms, world_id.get()],
+            )
+            .map_err(|error| NexusError::Persistence(format!("backdate anchor: {error}")))?;
+        if changed == 0 {
+            return Err(NexusError::NotFound("world time anchor"));
+        }
+        Ok(())
+    }
+
+    fn schedules_by_status(
+        &self,
+        world_id: WorldId,
+        status: ScheduleStatus,
+        due_at_most: Option<WorldTime>,
+    ) -> NexusResult<Vec<DurableSchedule>> {
+        if let Some(as_of) = due_at_most {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "
+                    SELECT schedule_id, world_id, due_at, kind_json, status,
+                           updated_commit_position
+                    FROM schedules
+                    WHERE world_id = ?1
+                      AND status = ?2
+                      AND due_at <= ?3
+                    ORDER BY due_at ASC, schedule_id ASC
+                    ",
+                )
+                .map_err(|error| {
+                    NexusError::Persistence(format!("prepare due_schedules: {error}"))
+                })?;
+            let rows = stmt
+                .query_map(
+                    params![world_id.get(), status.as_str(), as_of.get()],
+                    Self::map_schedule_row,
+                )
+                .map_err(|error| {
+                    NexusError::Persistence(format!("query due_schedules: {error}"))
+                })?;
+            return rows.collect::<Result<Vec<_>, _>>().map_err(|error| {
+                NexusError::Persistence(format!("decode due_schedules: {error}"))
+            });
+        }
+        let mut stmt = self
+            .conn
+            .prepare(
+                "
+                SELECT schedule_id, world_id, due_at, kind_json, status, updated_commit_position
+                FROM schedules
+                WHERE world_id = ?1 AND status = ?2
+                ORDER BY schedule_id ASC
+                ",
+            )
+            .map_err(|error| {
+                NexusError::Persistence(format!("prepare schedules_by_status: {error}"))
+            })?;
+        let rows = stmt
+            .query_map(
+                params![world_id.get(), status.as_str()],
+                Self::map_schedule_row,
+            )
+            .map_err(|error| {
+                NexusError::Persistence(format!("query schedules_by_status: {error}"))
+            })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|error| {
+            NexusError::Persistence(format!("decode schedules_by_status: {error}"))
+        })
+    }
+
+    fn map_schedule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DurableSchedule> {
+        let kind_json: String = row.get(3)?;
+        let kind: ScheduleKind = serde_json::from_str(&kind_json).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                3,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+        let status_raw: String = row.get(4)?;
+        let status = ScheduleStatus::parse(&status_raw).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                4,
+                rusqlite::types::Type::Text,
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("unknown schedule status: {status_raw}"),
+                )),
+            )
+        })?;
+        Ok(DurableSchedule {
+            id: ScheduleId::new(row.get(0)?),
+            world_id: WorldId::new(row.get(1)?),
+            due_at: WorldTime::new(row.get(2)?),
+            kind,
+            status,
+            updated_commit_position: row.get(5)?,
+        })
+    }
+
+    fn rebuild_schedule_projection_if_empty(&mut self) -> NexusResult<()> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM schedules", [], |row| row.get(0))
+            .map_err(|error| NexusError::Persistence(format!("count schedules: {error}")))?;
+        if count > 0 {
+            return Ok(());
+        }
+        let events = self.read_stream(StreamId::new(1))?;
+        if events.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction().map_err(|error| {
+            NexusError::Persistence(format!("begin rebuild schedules: {error}"))
+        })?;
+        for event in &events {
+            Self::project_schedule(&tx, event)?;
+            Self::touch_world_time_anchor(
+                &tx,
+                event.world_id,
+                event.world_time,
+                event.recorded_at_ms,
+            )?;
+        }
+        tx.commit().map_err(|error| {
+            NexusError::Persistence(format!("commit rebuild schedules: {error}"))
+        })?;
+        Ok(())
+    }
+
+    fn project_schedule(tx: &Transaction<'_>, event: &EventRecord) -> NexusResult<()> {
+        match &event.payload {
+            DomainEvent::SaplingPlanted {
+                world_id,
+                entity_id,
+                schedule_id,
+                matures_at,
+                ..
+            } => {
+                let kind = ScheduleKind::MatureSapling {
+                    sapling_id: *entity_id,
+                };
+                let kind_json = serde_json::to_string(&kind).map_err(|error| {
+                    NexusError::Persistence(format!("serialize schedule kind: {error}"))
+                })?;
+                tx.execute(
+                    "
+                    INSERT INTO schedules (
+                        schedule_id, world_id, due_at, kind_json, status, updated_commit_position
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    ",
+                    params![
+                        schedule_id.get(),
+                        world_id.get(),
+                        matures_at.get(),
+                        kind_json,
+                        ScheduleStatus::Pending.as_str(),
+                        event.commit_position,
+                    ],
+                )
+                .map_err(|error| NexusError::Persistence(format!("insert schedule: {error}")))?;
+            }
+            DomainEvent::SaplingMatured { schedule_id, .. } => {
+                Self::set_schedule_status(
+                    tx,
+                    *schedule_id,
+                    ScheduleStatus::Completed,
+                    event.commit_position,
+                )?;
+            }
+            DomainEvent::ScheduleVoided { schedule_id, .. } => {
+                Self::set_schedule_status(
+                    tx,
+                    *schedule_id,
+                    ScheduleStatus::Voided,
+                    event.commit_position,
+                )?;
+            }
+            DomainEvent::ScheduleCancelled { schedule_id, .. } => {
+                Self::set_schedule_status(
+                    tx,
+                    *schedule_id,
+                    ScheduleStatus::Cancelled,
+                    event.commit_position,
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn set_schedule_status(
+        tx: &Transaction<'_>,
+        schedule_id: ScheduleId,
+        status: ScheduleStatus,
+        commit_position: u64,
+    ) -> NexusResult<()> {
+        let changed = tx
+            .execute(
+                "
+                UPDATE schedules
+                SET status = ?1, updated_commit_position = ?2
+                WHERE schedule_id = ?3
+                ",
+                params![status.as_str(), commit_position, schedule_id.get()],
+            )
+            .map_err(|error| NexusError::Persistence(format!("update schedule status: {error}")))?;
+        if changed == 0 {
+            return Err(NexusError::Invariant("schedule projection missing"));
+        }
+        Ok(())
+    }
+
+    fn touch_world_time_anchor(
+        tx: &Transaction<'_>,
+        world_id: WorldId,
+        world_time: WorldTime,
+        wall_ms: u64,
+    ) -> NexusResult<()> {
+        tx.execute(
+            "
+            INSERT INTO world_time_anchor (world_id, world_time, wall_ms)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(world_id) DO UPDATE SET
+                world_time = excluded.world_time,
+                wall_ms = excluded.wall_ms
+            ",
+            params![world_id.get(), world_time.get(), wall_ms],
+        )
+        .map_err(|error| NexusError::Persistence(format!("touch world time anchor: {error}")))?;
+        Ok(())
     }
 
     /// Persists a Snapshot. Snapshots are never written to the Event stream.
@@ -386,6 +724,13 @@ impl EventJournal for SqliteEventJournal {
             }
             let commit_position = Self::insert_event(&tx, &record)?;
             record.commit_position = commit_position;
+            Self::project_schedule(&tx, &record)?;
+            Self::touch_world_time_anchor(
+                &tx,
+                record.world_id,
+                record.world_time,
+                record.recorded_at_ms,
+            )?;
             committed.push(record);
         }
 

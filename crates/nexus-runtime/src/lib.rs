@@ -1,6 +1,6 @@
 //! Authoritative Nexus runtime orchestration.
 //!
-//! Milestones 1–5: identity, movement, schedules, durable Events, and Snapshots.
+//! Milestones 1–6: EARST, durable Events/Snapshots, and schedule recovery.
 
 #![forbid(unsafe_code)]
 
@@ -41,10 +41,13 @@ pub fn rebuild(runtime: &Runtime) -> NexusResult<WorldState> {
 mod tests {
     use super::*;
     use nexus_core::{ActionId, BoundaryId, EntityId, Revision, WorldId, WorldTime};
-    use nexus_domain::{Action, EntityKind, SAPLING_MATURATION_DELAY};
+    use nexus_domain::{
+        Action, CatchUpPolicy, EntityKind, SAPLING_MATURATION_DELAY, ScheduleStatus,
+    };
     use nexus_events::{
         EVENT_ENTITY_CREATED, EVENT_ENTITY_MOVED, EVENT_SAPLING_MATURED, EVENT_SAPLING_PLANTED,
-        EVENT_SCHEDULE_VOIDED, EVENT_WORLD_CREATED, EVENT_WORLD_TIME_ADVANCED,
+        EVENT_SCHEDULE_CANCELLED, EVENT_SCHEDULE_VOIDED, EVENT_WORLD_CREATED,
+        EVENT_WORLD_TIME_ADVANCED,
     };
 
     #[test]
@@ -347,6 +350,140 @@ mod tests {
             // Snapshots must never appear as Events.
             event.type_name().contains("snapshot")
         }));
+    }
+
+    #[test]
+    fn overdue_schedule_recovers_exactly_once_after_downtime() {
+        use nexus_persistence::SqliteEventJournal;
+
+        let dir = tempfile::TempDir::new().expect("temp");
+        let path = dir.path().join("world.sqlite");
+        let tick_ms = 1_000_u64;
+        {
+            let runtime =
+                Runtime::open_or_bootstrap_sqlite(&path, "seed", "traveler").expect("boot");
+            assert_eq!(
+                runtime.state().expect("state").entities[&EntityId::new(2)].kind,
+                EntityKind::Sapling
+            );
+            let before = runtime
+                .events()
+                .iter()
+                .filter(|event| event.type_name() == EVENT_SAPLING_MATURED)
+                .count();
+            assert_eq!(before, 0);
+        }
+
+        {
+            let mut journal = SqliteEventJournal::open(&path).expect("journal");
+            let pending = journal
+                .list_schedules(WorldId::new(1), Some(ScheduleStatus::Pending))
+                .expect("pending");
+            assert_eq!(pending.len(), 1);
+            let (_, wall_ms) = journal
+                .world_time_anchor(WorldId::new(1))
+                .expect("anchor")
+                .expect("present");
+            // Simulate being offline long enough for maturation delay to elapse.
+            let backdated = wall_ms.saturating_sub(tick_ms * (SAPLING_MATURATION_DELAY + 1));
+            journal
+                .backdate_world_time_anchor(WorldId::new(1), backdated)
+                .expect("backdate");
+        }
+
+        let runtime = Runtime::open_sqlite_with_catch_up(
+            &path,
+            CatchUpPolicy::WallClock {
+                tick_ms,
+                max_ticks: 86_400,
+            },
+        )
+        .expect("recover");
+        assert_eq!(
+            runtime.state().expect("state").entities[&EntityId::new(2)].kind,
+            EntityKind::Tree
+        );
+        assert_eq!(
+            runtime
+                .events()
+                .iter()
+                .filter(|event| event.type_name() == EVENT_SAPLING_MATURED)
+                .count(),
+            1
+        );
+
+        let runtime = Runtime::open_sqlite_with_catch_up(
+            &path,
+            CatchUpPolicy::WallClock {
+                tick_ms,
+                max_ticks: 86_400,
+            },
+        )
+        .expect("second open");
+        assert_eq!(
+            runtime
+                .events()
+                .iter()
+                .filter(|event| event.type_name() == EVENT_SAPLING_MATURED)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn cancel_schedule_marks_durable_status_and_skips_maturation() {
+        use nexus_core::ScheduleId;
+        use nexus_persistence::SqliteEventJournal;
+
+        let dir = tempfile::TempDir::new().expect("temp");
+        let path = dir.path().join("world.sqlite");
+        {
+            let mut runtime =
+                Runtime::open_or_bootstrap_sqlite(&path, "seed", "traveler").expect("boot");
+            let cancelled = runtime
+                .submit(Action::CancelSchedule {
+                    action_id: ActionId::new(50),
+                    schedule_id: ScheduleId::new(1),
+                })
+                .expect("cancel");
+            assert!(cancelled.is_accepted());
+            assert!(runtime.state().expect("state").schedules.is_empty());
+            assert!(
+                runtime
+                    .events()
+                    .iter()
+                    .any(|event| event.type_name() == EVENT_SCHEDULE_CANCELLED)
+            );
+        }
+
+        let journal = SqliteEventJournal::open(&path).expect("journal");
+        let schedule = journal
+            .get_schedule(ScheduleId::new(1))
+            .expect("get")
+            .expect("present");
+        assert_eq!(schedule.status, ScheduleStatus::Cancelled);
+
+        let runtime = Runtime::open_sqlite_with_catch_up(
+            &path,
+            CatchUpPolicy::WallClock {
+                tick_ms: 1_000,
+                max_ticks: 86_400,
+            },
+        )
+        .expect("open");
+        // Even with catch-up, cancelled schedule must not mature.
+        assert_eq!(
+            runtime.state().expect("state").entities[&EntityId::new(2)].kind,
+            EntityKind::Sapling
+        );
+        assert_eq!(
+            runtime
+                .events()
+                .iter()
+                .filter(|event| event.type_name() == EVENT_SAPLING_MATURED)
+                .count(),
+            0
+        );
     }
 
     #[test]

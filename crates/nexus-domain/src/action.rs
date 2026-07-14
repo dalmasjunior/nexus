@@ -1,6 +1,6 @@
-//! Domain Actions for Milestones 1–3.
+//! Domain Actions for Milestones 1–6.
 
-use nexus_core::{ActionId, BoundaryId, EntityId, Revision, WorldTime};
+use nexus_core::{ActionId, BoundaryId, EntityId, Revision, ScheduleId, WorldTime};
 
 /// Maturation delay in World Time units after planting a sapling.
 pub const SAPLING_MATURATION_DELAY: u64 = 3;
@@ -54,6 +54,13 @@ pub enum Action {
         /// Target World Time (must be greater than current).
         target: WorldTime,
     },
+    /// Cancel a pending schedule before due reevaluation.
+    CancelSchedule {
+        /// Action identity.
+        action_id: ActionId,
+        /// Schedule to cancel.
+        schedule_id: ScheduleId,
+    },
 }
 
 impl Action {
@@ -66,7 +73,8 @@ impl Action {
             | Self::MoveEntity { action_id, .. }
             | Self::PlantSapling { action_id, .. }
             | Self::CutSapling { action_id, .. }
-            | Self::AdvanceTime { action_id, .. } => *action_id,
+            | Self::AdvanceTime { action_id, .. }
+            | Self::CancelSchedule { action_id, .. } => *action_id,
         }
     }
 }

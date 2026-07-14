@@ -69,6 +69,10 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             schedule_id,
             ..
         } => apply_schedule_voided(state, event, *world_id, *schedule_id),
+        DomainEvent::ScheduleCancelled {
+            world_id,
+            schedule_id,
+        } => apply_schedule_cancelled(state, event, *world_id, *schedule_id),
         DomainEvent::WorldTimeAdvanced { world_id, to } => {
             apply_world_time_advanced(state, event, *world_id, *to)
         }
@@ -277,6 +281,21 @@ fn apply_schedule_voided(
         .schedules
         .remove(&schedule_id)
         .ok_or(NexusError::Invariant("voided schedule missing"))?;
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_schedule_cancelled(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    schedule_id: nexus_core::ScheduleId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    world
+        .schedules
+        .remove(&schedule_id)
+        .ok_or(NexusError::Invariant("cancelled schedule missing"))?;
     touch(world, event);
     Ok(())
 }

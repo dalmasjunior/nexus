@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use nexus_core::Revision;
-use nexus_domain::Action;
+use nexus_domain::{Action, CatchUpPolicy};
 use nexus_protocol::{
     ActionOutcome, ClientMessage, PROTOCOL_NAME, PROTOCOL_VERSION, ServerMessage, decode_line,
     encode_line,
@@ -21,8 +21,15 @@ use tracing::{info, warn};
 pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     let journal_path = std::path::Path::new(data_dir).join("events.sqlite");
     info!(path = %journal_path.display(), "opening durable event journal");
-    let runtime = Runtime::open_or_bootstrap_sqlite(&journal_path, "living-world", "traveler")
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let catch_up = CatchUpPolicy::from_env();
+    info!(?catch_up, "downtime catch-up policy");
+    let runtime = Runtime::open_or_bootstrap_sqlite_with_catch_up(
+        &journal_path,
+        "living-world",
+        "traveler",
+        catch_up,
+    )
+    .map_err(|error| std::io::Error::other(error.to_string()))?;
     let state = Arc::new(Mutex::new(WorldHost {
         runtime,
         client_actions: HashMap::new(),

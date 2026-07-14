@@ -10,7 +10,7 @@ Living World is the first application on Nexus — the host process that keeps R
 
 ## Status
 
-Horizon II through Milestone 5.
+Horizon II through Milestone 6.
 
 - World host exposes EARST only through the wire protocol
 - Terminal Client connects remotely (left stable for now)
@@ -20,6 +20,7 @@ Horizon II through Milestone 5.
 - Saplings mature through scheduled reevaluation (not future facts)
 - Durable Event journal (SQLite) survives process stop/restart
 - Snapshots accelerate reconstruction; corrupt Snapshots fall back safely
+- Durable schedules recover after downtime (catch-up); cancellation is explicit
 
 ## Architecture
 
@@ -87,7 +88,7 @@ Bind address defaults to `127.0.0.1:7420`. Override with `NEXUS_BIND`.
 
 World Time ticks every `NEXUS_TICK_MS` milliseconds on the host (default `1000`; `0` disables).
 
-Durable history is stored under `NEXUS_DATA_DIR` (default `data/living-world/events.sqlite`). Stop and restart the host; the same World continues from committed Events, optionally accelerated by Snapshots.
+Durable history is stored under `NEXUS_DATA_DIR` (default `data/living-world/events.sqlite`). Stop and restart the host; the same World continues from committed Events, optionally accelerated by Snapshots. Overdue schedules are recovered via wall-clock catch-up (`NEXUS_CATCH_UP`, `NEXUS_TICK_MS`).
 
 ## Quality gates
 

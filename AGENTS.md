@@ -81,6 +81,7 @@ cargo build --workspace
 - `NEXUS_BIND` — endereço listen do World host
 - `NEXUS_TICK_MS` — intervalo do ticker de World Time no host (`0` desliga)
 - `NEXUS_DATA_DIR` — diretório do journal durável (padrão `data/living-world`)
+- `NEXUS_CATCH_UP` — `0`/`none` desliga catch-up de downtime; padrão usa wall-clock com `NEXUS_TICK_MS`
 
 ## Banco de dados
 
@@ -88,6 +89,8 @@ SQLite local via `nexus-persistence` (`$NEXUS_DATA_DIR/events.sqlite`).
 
 - Events: histórico autoritativo (`EventJournal`)
 - Snapshots: materialização de State para acelerar rebuild (nunca são Events)
+- Schedules: repositório durável com status (`pending`/`completed`/`voided`/`cancelled`)
+- World Time anchor: base do catch-up após downtime
 
 A arquitetura não depende de um produto de banco específico; PostgreSQL pode substituir o adapter depois.
 

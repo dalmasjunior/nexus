@@ -1,4 +1,4 @@
-//! Authoritative Event payloads for Milestones 1–4.
+//! Authoritative Event payloads for Milestones 1–6.
 
 use nexus_core::{
     ActionId, BoundaryId, EntityId, EventId, ScheduleId, StreamId, WorldId, WorldTime,
@@ -19,6 +19,8 @@ pub const EVENT_SAPLING_CUT: &str = "sapling.cut";
 pub const EVENT_SAPLING_MATURED: &str = "sapling.matured";
 /// Stable type name for [`DomainEvent::ScheduleVoided`].
 pub const EVENT_SCHEDULE_VOIDED: &str = "schedule.voided";
+/// Stable type name for [`DomainEvent::ScheduleCancelled`].
+pub const EVENT_SCHEDULE_CANCELLED: &str = "schedule.cancelled";
 /// Stable type name for [`DomainEvent::WorldTimeAdvanced`].
 pub const EVENT_WORLD_TIME_ADVANCED: &str = "world.time_advanced";
 
@@ -104,6 +106,13 @@ pub enum DomainEvent {
         /// Stable reason.
         reason: String,
     },
+    /// A pending schedule was cancelled before due reevaluation.
+    ScheduleCancelled {
+        /// World identity.
+        world_id: WorldId,
+        /// Schedule identity.
+        schedule_id: ScheduleId,
+    },
     /// World Time advanced independently of Client Actions.
     WorldTimeAdvanced {
         /// World identity.
@@ -125,6 +134,7 @@ impl DomainEvent {
             Self::SaplingCut { .. } => EVENT_SAPLING_CUT,
             Self::SaplingMatured { .. } => EVENT_SAPLING_MATURED,
             Self::ScheduleVoided { .. } => EVENT_SCHEDULE_VOIDED,
+            Self::ScheduleCancelled { .. } => EVENT_SCHEDULE_CANCELLED,
             Self::WorldTimeAdvanced { .. } => EVENT_WORLD_TIME_ADVANCED,
         }
     }
