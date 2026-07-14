@@ -84,6 +84,18 @@ pub fn rebuild_world(events: &[EventRecord]) -> NexusResult<WorldState> {
     state.ok_or(NexusError::NotFound("world"))
 }
 
+/// Reconstructs World State from a validated Snapshot plus subsequent Events.
+pub fn rebuild_from_snapshot(
+    snapshot_state: WorldState,
+    events_after: &[EventRecord],
+) -> NexusResult<WorldState> {
+    let mut state = Some(snapshot_state);
+    for event in events_after {
+        apply_event(&mut state, event)?;
+    }
+    state.ok_or(NexusError::NotFound("world"))
+}
+
 fn apply_world_created(
     state: &mut Option<WorldState>,
     event: &EventRecord,

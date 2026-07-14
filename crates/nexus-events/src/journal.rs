@@ -52,6 +52,13 @@ pub trait EventJournal: Send {
     /// Reads one stream in append order.
     fn read_stream(&self, stream_id: StreamId) -> NexusResult<Vec<EventRecord>>;
 
+    /// Reads Events in one stream after the given commit position.
+    fn read_stream_after(
+        &self,
+        stream_id: StreamId,
+        after_commit_position: u64,
+    ) -> NexusResult<Vec<EventRecord>>;
+
     /// Reads all Events for a World in commit order.
     fn read_world_history(&self, world_id: WorldId) -> NexusResult<Vec<EventRecord>>;
 

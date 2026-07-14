@@ -3,13 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nexus_core::{BoundaryId, EntityId, Revision, ScheduleId, WorldId};
+use serde::{Deserialize, Serialize};
 
 use crate::entity::EntityRecord;
 use crate::schedule::ScheduleRecord;
 use crate::world::{BoundaryConnection, BoundaryRecord, WorldClock, WorldMetadata};
 
 /// Authoritative materialization of one World.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldState {
     /// World metadata.
     pub metadata: WorldMetadata,

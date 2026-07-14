@@ -4,9 +4,10 @@
 //! reconstructed from history and executed through Resolution when due.
 
 use nexus_core::{EntityId, ScheduleId, WorldTime};
+use serde::{Deserialize, Serialize};
 
 /// Kind of scheduled reevaluation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScheduleKind {
     /// Reevaluate whether a Sapling should mature into a Tree.
     MatureSapling {
@@ -16,7 +17,7 @@ pub enum ScheduleKind {
 }
 
 /// Pending scheduled consequence in materialized State.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduleRecord {
     /// Schedule identity.
     pub id: ScheduleId,

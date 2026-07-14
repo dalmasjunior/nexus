@@ -1,16 +1,16 @@
-//! EARST Resolution for Milestones 1–4.
+//! EARST Resolution for Milestones 1–5.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nexus_core::{
-    ActionId, BoundaryId, EntityId, EventId, NexusResult, Revision, ScheduleId, StreamId, WorldId,
-    WorldTime,
+    ActionId, BoundaryId, EntityId, EventId, NexusError, NexusResult, Revision, ScheduleId,
+    SnapshotId, StreamId, WorldId, WorldTime,
 };
 use nexus_domain::{
-    Action, EntityKind, SAPLING_MATURATION_DELAY, ScheduleKind, WorldState, apply_event,
-    rebuild_world,
+    Action, EntityKind, SAPLING_MATURATION_DELAY, ScheduleKind, SnapshotRecord, WorldState,
+    apply_event, rebuild_from_snapshot, rebuild_world,
 };
 use nexus_events::{
     AppendBatch, DomainEvent, EventJournal, EventRecord, EventStore, PersistedActionOutcome,
@@ -31,6 +31,7 @@ pub struct Runtime {
     next_entity_id: u64,
     next_schedule_id: u64,
     next_action_id: u64,
+    next_snapshot_id: u64,
     action_results: HashMap<ActionId, ActionResult>,
 }
 
@@ -48,6 +49,7 @@ impl Runtime {
             next_entity_id: 1,
             next_schedule_id: 1,
             next_action_id: 1,
+            next_snapshot_id: 1,
             action_results: HashMap::new(),
         }
     }
@@ -78,6 +80,7 @@ impl Runtime {
                 action_id: ActionId::new(3),
                 name: "oak-sapling".into(),
             })?;
+            runtime.create_snapshot()?;
         }
         Ok(runtime)
     }
@@ -85,10 +88,30 @@ impl Runtime {
     fn from_journal(journal: SqliteEventJournal) -> NexusResult<Self> {
         let stream_id = StreamId::new(1);
         let events = journal.read_stream(stream_id)?;
-        let state = if events.is_empty() {
-            None
+        let (state, next_snapshot_id) = if events.is_empty() {
+            (None, 1)
         } else {
-            Some(rebuild_world(&events)?)
+            let world_id = events[0].world_id;
+            let next_snapshot_id = journal
+                .list_snapshots(world_id)?
+                .into_iter()
+                .map(|snapshot| snapshot.id.get())
+                .max()
+                .map_or(1, |max| max + 1);
+            let state = if let Some(snapshot) = journal.latest_valid_snapshot(world_id)? {
+                info!(
+                    snapshot_id = snapshot.id.get(),
+                    included_commit_position = snapshot.included_commit_position,
+                    "reconstructing from snapshot"
+                );
+                let after =
+                    journal.read_stream_after(stream_id, snapshot.included_commit_position)?;
+                Some(rebuild_from_snapshot(snapshot.state, &after)?)
+            } else {
+                info!("reconstructing from full event history");
+                Some(rebuild_world(&events)?)
+            };
+            (state, next_snapshot_id)
         };
 
         let mut next_event_id = 1;
@@ -128,11 +151,6 @@ impl Runtime {
             }
         }
 
-        // Restore outcomes that may not appear as Event producers (rejections).
-        // Scan known Action IDs up to next_action_id is wasteful; instead reload
-        // outcomes referenced by Events already covered. Rejection-only Actions are
-        // restored lazily via journal on submit when missing from the map.
-
         Ok(Self {
             store: EventStore::from_events(stream_id, events),
             state,
@@ -143,8 +161,40 @@ impl Runtime {
             next_entity_id,
             next_schedule_id,
             next_action_id,
+            next_snapshot_id,
             action_results,
         })
+    }
+
+    /// Persists a World-scoped Snapshot at the current Event position.
+    ///
+    /// Snapshots accelerate reconstruction and are never treated as Events.
+    pub fn create_snapshot(&mut self) -> NexusResult<SnapshotId> {
+        if self.journal.is_none() {
+            return Err(NexusError::Persistence(
+                "snapshot requires durable journal".into(),
+            ));
+        }
+        let Some(state) = self.state.clone() else {
+            return Err(NexusError::NotFound("world"));
+        };
+        let Some(last) = self.store.events().last().cloned() else {
+            return Err(NexusError::NotFound("events"));
+        };
+        let snapshot_id = SnapshotId::new(self.allocate_snapshot_id());
+        let snapshot = SnapshotRecord::capture_world(
+            snapshot_id,
+            self.store.stream_id(),
+            last.stream_revision,
+            last.commit_position,
+            now_ms(),
+            state,
+        )?;
+        self.journal
+            .as_mut()
+            .expect("journal checked")
+            .save_snapshot(&snapshot)?;
+        Ok(snapshot_id)
     }
 
     /// Boots a playable World with traveler, forest sapling, and maturation schedule.
@@ -661,6 +711,12 @@ impl Runtime {
     fn allocate_schedule_id(&mut self) -> u64 {
         let value = self.next_schedule_id;
         self.next_schedule_id += 1;
+        value
+    }
+
+    fn allocate_snapshot_id(&mut self) -> u64 {
+        let value = self.next_snapshot_id;
+        self.next_snapshot_id += 1;
         value
     }
 }

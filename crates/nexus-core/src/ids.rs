@@ -61,6 +61,10 @@ id_newtype!(
     /// Identifies a scheduled consequence awaiting reevaluation.
     ScheduleId
 );
+id_newtype!(
+    /// Identifies a State Snapshot (never an Event).
+    SnapshotId
+);
 
 /// Monotonic revision of authoritative World State.
 #[derive(

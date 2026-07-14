@@ -86,7 +86,10 @@ cargo build --workspace
 
 SQLite local via `nexus-persistence` (`$NEXUS_DATA_DIR/events.sqlite`).
 
-Contrato: `nexus_events::EventJournal`. A arquitetura não depende de um produto de banco específico; PostgreSQL pode substituir o adapter depois.
+- Events: histórico autoritativo (`EventJournal`)
+- Snapshots: materialização de State para acelerar rebuild (nunca são Events)
+
+A arquitetura não depende de um produto de banco específico; PostgreSQL pode substituir o adapter depois.
 
 ## Integrações externas
 

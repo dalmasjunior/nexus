@@ -1,6 +1,6 @@
 //! Authoritative Nexus runtime orchestration.
 //!
-//! Milestones 1–4: identity, movement, timed schedules, and durable Event history.
+//! Milestones 1–5: identity, movement, schedules, durable Events, and Snapshots.
 
 #![forbid(unsafe_code)]
 
@@ -298,6 +298,100 @@ mod tests {
         assert_eq!(
             runtime.state().expect("state").entities[&EntityId::new(1)].boundary_id,
             BoundaryId::new(1)
+        );
+    }
+
+    #[test]
+    fn snapshot_plus_tail_matches_full_replay_hash() {
+        use nexus_domain::canonical_state_hash;
+        use nexus_persistence::SqliteEventJournal;
+
+        let dir = tempfile::TempDir::new().expect("temp");
+        let path = dir.path().join("world.sqlite");
+        {
+            let mut runtime =
+                Runtime::open_or_bootstrap_sqlite(&path, "seed", "traveler").expect("boot");
+            let revision = runtime.state().expect("state").revision;
+            runtime
+                .submit(Action::MoveEntity {
+                    action_id: ActionId::new(10),
+                    entity_id: EntityId::new(1),
+                    to_boundary_id: BoundaryId::new(2),
+                    expected_revision: revision,
+                })
+                .expect("move");
+            runtime.create_snapshot().expect("snapshot after move");
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: ActionId::new(11),
+                    target: WorldTime::new(
+                        runtime.state().expect("state").clock.time.get() + SAPLING_MATURATION_DELAY,
+                    ),
+                })
+                .expect("advance");
+        }
+
+        let runtime = Runtime::open_sqlite(&path).expect("reopen via snapshot");
+        let from_snapshot = runtime.state().expect("state").clone();
+        let from_events = runtime.rebuild().expect("full replay");
+        assert_eq!(from_snapshot, from_events);
+        assert_eq!(
+            canonical_state_hash(&from_snapshot).expect("hash"),
+            canonical_state_hash(&from_events).expect("hash")
+        );
+
+        let journal = SqliteEventJournal::open(&path).expect("journal");
+        let snapshots = journal.list_snapshots(WorldId::new(1)).expect("list");
+        assert!(snapshots.len() >= 2);
+        assert!(!runtime.events().iter().any(|event| {
+            // Snapshots must never appear as Events.
+            event.type_name().contains("snapshot")
+        }));
+    }
+
+    #[test]
+    fn corrupt_snapshot_falls_back_to_earlier_or_full_replay() {
+        use nexus_persistence::SqliteEventJournal;
+
+        let dir = tempfile::TempDir::new().expect("temp");
+        let path = dir.path().join("world.sqlite");
+        let second_snapshot_id;
+        {
+            let mut runtime =
+                Runtime::open_or_bootstrap_sqlite(&path, "seed", "traveler").expect("boot");
+            let revision = runtime.state().expect("state").revision;
+            runtime
+                .submit(Action::MoveEntity {
+                    action_id: ActionId::new(10),
+                    entity_id: EntityId::new(1),
+                    to_boundary_id: BoundaryId::new(2),
+                    expected_revision: revision,
+                })
+                .expect("move");
+            second_snapshot_id = runtime.create_snapshot().expect("second snapshot");
+        }
+
+        {
+            let mut journal = SqliteEventJournal::open(&path).expect("journal");
+            journal
+                .corrupt_snapshot_integrity(second_snapshot_id)
+                .expect("corrupt");
+            assert!(
+                journal
+                    .latest_valid_snapshot(WorldId::new(1))
+                    .expect("latest")
+                    .is_some()
+            );
+        }
+
+        let runtime = Runtime::open_sqlite(&path).expect("recover");
+        assert_eq!(
+            runtime.state().expect("state").entities[&EntityId::new(1)].boundary_id,
+            BoundaryId::new(2)
+        );
+        assert_eq!(
+            &runtime.rebuild().expect("rebuild"),
+            runtime.state().expect("state")
         );
     }
 

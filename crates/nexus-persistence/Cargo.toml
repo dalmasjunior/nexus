@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 nexus-core.workspace = true
+nexus-domain.workspace = true
 nexus-events.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

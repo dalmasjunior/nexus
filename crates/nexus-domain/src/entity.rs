@@ -1,16 +1,17 @@
 //! Entity lifecycle and records.
 
 use nexus_core::{BoundaryId, EntityId};
+use serde::{Deserialize, Serialize};
 
 /// Lifecycle of an Entity inside World Reality.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EntityLifecycle {
     /// Entity exists and may participate in Actions.
     Active,
 }
 
 /// Domain kind of an Entity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EntityKind {
     /// Controllable traveler.
     Traveler,
@@ -21,7 +22,7 @@ pub enum EntityKind {
 }
 
 /// Materialized Entity state.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityRecord {
     /// Entity identity.
     pub id: EntityId,

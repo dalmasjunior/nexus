@@ -1,9 +1,10 @@
 //! World metadata, clock, Boundary, and connection records.
 
 use nexus_core::{BoundaryId, WorldId, WorldTime};
+use serde::{Deserialize, Serialize};
 
 /// Stable World metadata.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldMetadata {
     /// World identity.
     pub id: WorldId,
@@ -12,7 +13,7 @@ pub struct WorldMetadata {
 }
 
 /// Logical World clock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WorldClock {
     /// Current World Time.
     pub time: WorldTime,
@@ -28,7 +29,7 @@ impl WorldClock {
 }
 
 /// Spatial Boundary inside a World.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoundaryRecord {
     /// Boundary identity.
     pub id: BoundaryId,
@@ -37,7 +38,7 @@ pub struct BoundaryRecord {
 }
 
 /// Undirected connection between two Boundaries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BoundaryConnection {
     /// Lower Boundary identity.
     pub a: BoundaryId,

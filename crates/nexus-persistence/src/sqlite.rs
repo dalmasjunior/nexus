@@ -3,10 +3,11 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nexus_core::{ActionId, EventId, NexusError, NexusResult, StreamId, WorldId};
+use nexus_core::{ActionId, EventId, NexusError, NexusResult, SnapshotId, StreamId, WorldId};
+use nexus_domain::{SnapshotRecord, SnapshotScope, WorldState};
 use nexus_events::{AppendBatch, DomainEvent, EventJournal, EventRecord, PersistedActionOutcome};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use tracing::info;
+use tracing::{info, warn};
 
 /// Durable Event journal persisted in a SQLite database file.
 pub struct SqliteEventJournal {
@@ -51,11 +52,196 @@ impl SqliteEventJournal {
             );
             CREATE INDEX IF NOT EXISTS idx_events_world
                 ON events (world_id, commit_position);
+            CREATE TABLE IF NOT EXISTS snapshots (
+                snapshot_id INTEGER PRIMARY KEY,
+                world_id INTEGER NOT NULL,
+                scope TEXT NOT NULL,
+                stream_id INTEGER NOT NULL,
+                included_stream_revision INTEGER NOT NULL,
+                included_commit_position INTEGER NOT NULL,
+                world_time INTEGER NOT NULL,
+                schema_version INTEGER NOT NULL,
+                rule_version INTEGER NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                integrity_hash TEXT NOT NULL,
+                state_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_snapshots_world
+                ON snapshots (world_id, included_commit_position DESC, snapshot_id DESC);
             ",
         )
         .map_err(|error| NexusError::Persistence(format!("migrate sqlite: {error}")))?;
         info!(path = %path.display(), "opened sqlite event journal");
         Ok(Self { conn })
+    }
+
+    /// Persists a Snapshot. Snapshots are never written to the Event stream.
+    pub fn save_snapshot(&mut self, snapshot: &SnapshotRecord) -> NexusResult<()> {
+        snapshot.validate()?;
+        let scope = match snapshot.scope {
+            SnapshotScope::World => "world",
+        };
+        let state_json = serde_json::to_string(&snapshot.state)
+            .map_err(|error| NexusError::Persistence(format!("serialize snapshot: {error}")))?;
+        self.conn
+            .execute(
+                "
+                INSERT INTO snapshots (
+                    snapshot_id, world_id, scope, stream_id,
+                    included_stream_revision, included_commit_position, world_time,
+                    schema_version, rule_version, created_at_ms, integrity_hash, state_json
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                ",
+                params![
+                    snapshot.id.get(),
+                    snapshot.world_id.get(),
+                    scope,
+                    snapshot.stream_id.get(),
+                    snapshot.included_stream_revision,
+                    snapshot.included_commit_position,
+                    snapshot.world_time.get(),
+                    snapshot.schema_version,
+                    snapshot.rule_version,
+                    snapshot.created_at_ms,
+                    snapshot.integrity_hash,
+                    state_json,
+                ],
+            )
+            .map_err(|error| NexusError::Persistence(format!("insert snapshot: {error}")))?;
+        info!(
+            snapshot_id = snapshot.id.get(),
+            included_commit_position = snapshot.included_commit_position,
+            "snapshot saved"
+        );
+        Ok(())
+    }
+
+    /// Loads Snapshots for a World newest-first (by included commit position).
+    pub fn list_snapshots(&self, world_id: WorldId) -> NexusResult<Vec<SnapshotRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "
+                SELECT snapshot_id, world_id, scope, stream_id,
+                       included_stream_revision, included_commit_position, world_time,
+                       schema_version, rule_version, created_at_ms, integrity_hash, state_json
+                FROM snapshots
+                WHERE world_id = ?1
+                ORDER BY included_commit_position DESC, snapshot_id DESC
+                ",
+            )
+            .map_err(|error| NexusError::Persistence(format!("prepare list_snapshots: {error}")))?;
+        let rows = stmt
+            .query_map(params![world_id.get()], Self::map_snapshot_row)
+            .map_err(|error| NexusError::Persistence(format!("query list_snapshots: {error}")))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| NexusError::Persistence(format!("decode list_snapshots: {error}")))
+    }
+
+    /// Returns the newest Snapshot that validates, falling back through older ones.
+    pub fn latest_valid_snapshot(&self, world_id: WorldId) -> NexusResult<Option<SnapshotRecord>> {
+        for snapshot in self.list_snapshots(world_id)? {
+            match self.validate_snapshot_for_recovery(&snapshot) {
+                Ok(()) => return Ok(Some(snapshot)),
+                Err(error) => {
+                    warn!(
+                        snapshot_id = snapshot.id.get(),
+                        %error,
+                        "skipping invalid snapshot; trying earlier or full replay"
+                    );
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Validates Snapshot integrity and that its included Event position exists.
+    pub fn validate_snapshot_for_recovery(&self, snapshot: &SnapshotRecord) -> NexusResult<()> {
+        snapshot.validate()?;
+        let exists: bool = self
+            .conn
+            .query_row(
+                "
+                SELECT EXISTS(
+                    SELECT 1 FROM events
+                    WHERE stream_id = ?1
+                      AND stream_revision = ?2
+                      AND commit_position = ?3
+                )
+                ",
+                params![
+                    snapshot.stream_id.get(),
+                    snapshot.included_stream_revision,
+                    snapshot.included_commit_position
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|error| {
+                NexusError::Persistence(format!("validate snapshot position: {error}"))
+            })?;
+        if !exists {
+            return Err(NexusError::Invariant(
+                "snapshot included event position missing",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Test/helper: corrupts the integrity hash of a Snapshot without deleting it.
+    pub fn corrupt_snapshot_integrity(&mut self, snapshot_id: SnapshotId) -> NexusResult<()> {
+        let changed = self
+            .conn
+            .execute(
+                "
+                UPDATE snapshots
+                SET integrity_hash = 'corrupt-' || integrity_hash
+                WHERE snapshot_id = ?1
+                ",
+                params![snapshot_id.get()],
+            )
+            .map_err(|error| NexusError::Persistence(format!("corrupt snapshot: {error}")))?;
+        if changed == 0 {
+            return Err(NexusError::NotFound("snapshot"));
+        }
+        Ok(())
+    }
+
+    fn map_snapshot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SnapshotRecord> {
+        let scope = match row.get::<_, String>(2)?.as_str() {
+            "world" => SnapshotScope::World,
+            other => {
+                return Err(rusqlite::Error::FromSqlConversionFailure(
+                    2,
+                    rusqlite::types::Type::Text,
+                    Box::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("unknown snapshot scope: {other}"),
+                    )),
+                ));
+            }
+        };
+        let state_json: String = row.get(11)?;
+        let state: WorldState = serde_json::from_str(&state_json).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                11,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+        Ok(SnapshotRecord {
+            id: SnapshotId::new(row.get(0)?),
+            world_id: WorldId::new(row.get(1)?),
+            scope,
+            stream_id: StreamId::new(row.get(3)?),
+            included_stream_revision: row.get(4)?,
+            included_commit_position: row.get(5)?,
+            world_time: nexus_core::WorldTime::new(row.get(6)?),
+            schema_version: row.get(7)?,
+            rule_version: row.get(8)?,
+            created_at_ms: row.get(9)?,
+            integrity_hash: row.get(10)?,
+            state,
+        })
     }
 
     /// Persists an Action outcome without appending Events (used for rejections).
@@ -231,6 +417,39 @@ impl EventJournal for SqliteEventJournal {
             .map_err(|error| NexusError::Persistence(format!("query read_stream: {error}")))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|error| NexusError::Persistence(format!("decode read_stream: {error}")))
+    }
+
+    fn read_stream_after(
+        &self,
+        stream_id: StreamId,
+        after_commit_position: u64,
+    ) -> NexusResult<Vec<EventRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "
+                SELECT commit_position, event_id, action_id, world_id, stream_id,
+                       stream_revision, world_time, recorded_at_ms, schema_version,
+                       rule_version, event_type, payload_json
+                FROM events
+                WHERE stream_id = ?1
+                  AND commit_position > ?2
+                ORDER BY stream_revision ASC
+                ",
+            )
+            .map_err(|error| {
+                NexusError::Persistence(format!("prepare read_stream_after: {error}"))
+            })?;
+        let rows = stmt
+            .query_map(
+                params![stream_id.get(), after_commit_position],
+                Self::map_row,
+            )
+            .map_err(|error| {
+                NexusError::Persistence(format!("query read_stream_after: {error}"))
+            })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| NexusError::Persistence(format!("decode read_stream_after: {error}")))
     }
 
     fn read_world_history(&self, world_id: WorldId) -> NexusResult<Vec<EventRecord>> {

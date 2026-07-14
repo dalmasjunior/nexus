@@ -1,6 +1,7 @@
 //! Durable Event journal adapters for Nexus.
 //!
-//! Milestone 4 uses SQLite for local development and deterministic tests.
+//! Milestones 4–5 use SQLite for local development and deterministic tests.
+//! Events and Snapshots share a database file, but Snapshots are never Events.
 //! The conceptual architecture depends on [`nexus_events::EventJournal`], not
 //! on a particular database product.
 
