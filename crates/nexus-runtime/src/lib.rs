@@ -1761,6 +1761,245 @@ mod tests {
         assert!(!state.market_offers.contains_key(&offer_id));
     }
 
+    /// Horizon III Completion Gate: enter, control, learn, gather, build,
+    /// reputation, exchange, leave, return, and observe absences consequences.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn horizon_iii_completion_gate_survives_absence() {
+        use nexus_domain::KnowledgeSource;
+
+        let dir = std::env::temp_dir().join(format!(
+            "nexus-h3-gate-{}-{}",
+            std::process::id(),
+            WorldTime::new(42).get()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("events.sqlite");
+
+        let traveler = EntityId::new(1);
+        let (trader, shelter_id, debt_id, offered, payment) = {
+            let mut runtime =
+                Runtime::open_or_bootstrap_sqlite(&path, "seed", "traveler").expect("boot");
+            runtime.ensure_builders_guild_policy().expect("guild");
+
+            // 1–2: Player enters and controls traveler.
+            let action_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::CreatePlayer {
+                        action_id,
+                        account_id: AccountId::new(1),
+                        display_name: "gate-player".into(),
+                    })
+                    .expect("player")
+                    .is_accepted()
+            );
+            let player = PlayerId::new(1);
+            let action_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::GrantEntityControl {
+                        action_id,
+                        player_id: player,
+                        entity_id: traveler,
+                    })
+                    .expect("grant")
+                    .is_accepted()
+            );
+            assert!(
+                runtime
+                    .state()
+                    .expect("state")
+                    .player_controls(player, traveler)
+            );
+
+            // 3–5: learn, gather, build persistent Shelter (practice quality).
+            let wood = harvest_and_learn(&mut runtime);
+            assert!(
+                runtime
+                    .state()
+                    .expect("state")
+                    .knows_recipe(traveler, RECIPE_SHELTER_V1)
+            );
+            move_to(&mut runtime, traveler, BoundaryId::new(1));
+            let action_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::StartBuildShelter {
+                        action_id,
+                        builder_id: traveler,
+                        wood_batch_id: wood,
+                        initiated_by: Some(player),
+                    })
+                    .expect("build")
+                    .is_accepted()
+            );
+            let now = runtime.state().expect("state").clock.time.get();
+            let action_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::AdvanceTime {
+                        action_id,
+                        target: WorldTime::new(now + SHELTER_BUILD_DELAY),
+                    })
+                    .expect("complete shelter")
+                    .is_accepted()
+            );
+            let shelter_id = runtime
+                .state()
+                .expect("state")
+                .entities
+                .values()
+                .find(|entity| entity.kind == EntityKind::Shelter)
+                .expect("shelter")
+                .id;
+            assert_eq!(
+                runtime
+                    .state()
+                    .expect("state")
+                    .practice_count(traveler, RECIPE_SHELTER_V1),
+                1
+            );
+
+            // Teach / observe (M10): second Entity gets Knowledge without practice.
+            let trader = create_trader(&mut runtime);
+            move_to(&mut runtime, trader, BoundaryId::new(1));
+            let action_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::TeachShelterRecipe {
+                        action_id,
+                        teacher_id: traveler,
+                        learner_id: trader,
+                        initiated_by: Some(player),
+                    })
+                    .expect("teach")
+                    .is_accepted()
+            );
+            assert_eq!(
+                runtime
+                    .state()
+                    .expect("state")
+                    .knowledge_source
+                    .get(&(trader, RECIPE_SHELTER_V1.to_owned())),
+                Some(&KnowledgeSource::Taught {
+                    teacher_id: traveler
+                })
+            );
+            assert_eq!(
+                runtime
+                    .state()
+                    .expect("state")
+                    .practice_count(trader, RECIPE_SHELTER_V1),
+                0
+            );
+
+            // 6: contextual guild reputation from craft Events.
+            let reputation = runtime
+                .project_reputation("builders_guild", traveler)
+                .expect("reputation");
+            assert_eq!(reputation.stance, ReputationStance::Positive);
+            assert!(!reputation.evidence_event_ids.is_empty());
+
+            // 7: exchange value via deferred Market Offer → Debt.
+            let offered = harvest_wood_for(&mut runtime, traveler);
+            move_to(&mut runtime, traveler, BoundaryId::new(1));
+            let payment = harvest_wood_for(&mut runtime, trader);
+            move_to(&mut runtime, trader, BoundaryId::new(1));
+            let action_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::CreateBarterOffer {
+                        action_id,
+                        offerer_id: traveler,
+                        offered_batch_id: offered,
+                        initiated_by: Some(player),
+                    })
+                    .expect("offer")
+                    .is_accepted()
+            );
+            let offer_id = *runtime
+                .state()
+                .expect("state")
+                .market_offers
+                .keys()
+                .next()
+                .expect("offer");
+            let action_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::AcceptOffer {
+                        action_id,
+                        offer_id,
+                        acceptor_id: trader,
+                        payment_batch_id: payment,
+                        deferred: true,
+                        initiated_by: None,
+                    })
+                    .expect("accept deferred")
+                    .is_accepted()
+            );
+            let debt_id = *runtime
+                .state()
+                .expect("state")
+                .debts
+                .keys()
+                .next()
+                .expect("debt");
+
+            // 8: leave (drop runtime; journal remains).
+            (trader, shelter_id, debt_id, offered, payment)
+        };
+
+        // 9–10: return; consequences persist; advance time → default in absence.
+        {
+            let mut runtime = Runtime::open_sqlite(&path).expect("return");
+            let state = runtime.state().expect("state");
+            assert!(state.contains_entity(shelter_id));
+            assert!(state.contains_entity(traveler));
+            assert!(state.debts.contains_key(&debt_id));
+            assert_eq!(state.holder_of(offered), Some(trader));
+            assert_eq!(state.holder_of(payment), Some(trader));
+            assert_eq!(
+                runtime
+                    .project_reputation("builders_guild", traveler)
+                    .expect("reputation")
+                    .stance,
+                ReputationStance::Positive
+            );
+
+            let now = state.clock.time.get();
+            let action_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::AdvanceTime {
+                        action_id,
+                        target: WorldTime::new(now + DEBT_DUE_DELAY),
+                    })
+                    .expect("absence tick")
+                    .is_accepted()
+            );
+            assert!(
+                runtime
+                    .events()
+                    .iter()
+                    .any(|event| event.type_name() == EVENT_DEBT_DEFAULTED)
+            );
+            assert!(runtime.state().expect("state").debts.is_empty());
+            assert_eq!(
+                runtime
+                    .project_reputation("builders_guild", trader)
+                    .expect("defaulter")
+                    .stance,
+                ReputationStance::Negative
+            );
+            assert!(runtime.state().expect("state").contains_entity(shelter_id));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn linked_crates_remain_stable() {
         assert_eq!(

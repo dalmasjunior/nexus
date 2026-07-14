@@ -108,6 +108,9 @@ Nenhuma no slice atual.
 - Player ≠ Entity; Move de Client exige control grant (`initiated_by`)
 - Session close não apaga Entity nem revoga control automaticamente
 - Crafting M9: Tree → WoodBatch → timed Process → Shelter; cancel não restaura material
+- Skills M10: qualidade de Shelter deriva de prática (contagem de completes); Teach/Observe concedem Knowledge sem mastery
+- Reputation M11: Builders Guild projeta stance a partir de Events (Unknown ≠ neutro); notas privadas fora da Lens pública
+- Market M12: Offer barter WoodBatch↔WoodBatch no village; Debt diferido + `DebtDefaulted` como evidência de reputação; sem moeda
 - Sem dependências gráficas no runtime
 
 ## Padrões de código

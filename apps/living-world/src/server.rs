@@ -294,10 +294,9 @@ fn dispatch(
                 ClientAction::CreateBarterOffer => {
                     submit_create_offer(host, observer, player, action_id)
                 }
-                ClientAction::AcceptOffer {
-                    offer_id,
-                    deferred,
-                } => submit_accept_offer(host, observer, player, action_id, offer_id, deferred),
+                ClientAction::AcceptOffer { offer_id, deferred } => {
+                    submit_accept_offer(host, observer, player, action_id, offer_id, deferred)
+                }
                 ClientAction::CancelOffer { offer_id } => {
                     submit_cancel_offer(host, observer, player, action_id, offer_id)
                 }
@@ -1015,10 +1014,7 @@ fn projection_text(
         .ok_or_else(|| std::io::Error::other("world missing"))?;
     let mut text = state.project_for_lens(&observer.lens);
     if let Some(body) = state.primary_entity() {
-        if let Some(projection) = host
-            .runtime
-            .project_reputation("builders_guild", body.id)
-        {
+        if let Some(projection) = host.runtime.project_reputation("builders_guild", body.id) {
             let _ = write!(
                 text,
                 "\nguild:{} stance={:?} policy_v{} evidence={}",
