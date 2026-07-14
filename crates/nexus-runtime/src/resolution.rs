@@ -1,4 +1,4 @@
-//! EARST Resolution for Milestones 1–8.
+//! EARST Resolution for Milestones 1–9.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -9,9 +9,9 @@ use nexus_core::{
     PersonaId, PlayerId, Revision, ScheduleId, SnapshotId, StreamId, WorldId, WorldTime,
 };
 use nexus_domain::{
-    Action, CatchUpPolicy, EntityKind, Lens, SAPLING_MATURATION_DELAY, ScheduleKind,
-    ScheduleRecord, ScheduleStatus, SnapshotRecord, WorldState, apply_event, rebuild_from_snapshot,
-    rebuild_world,
+    Action, CatchUpPolicy, EntityKind, Lens, RECIPE_SHELTER_V1, SAPLING_MATURATION_DELAY,
+    SHELTER_BUILD_DELAY, ScheduleKind, ScheduleRecord, ScheduleStatus, SnapshotRecord, WorldState,
+    apply_event, rebuild_from_snapshot, rebuild_world,
 };
 use nexus_events::{
     AppendBatch, DomainEvent, EventJournal, EventRecord, EventStore, PersistedActionOutcome,
@@ -113,6 +113,39 @@ impl Runtime {
         Ok(runtime)
     }
 
+    /// Ensures the playable forest contains a harvestable Tree (Living World host).
+    pub fn ensure_harvestable_tree(&mut self) -> NexusResult<()> {
+        let Some(state) = self.state.as_ref() else {
+            return Ok(());
+        };
+        if state
+            .entities
+            .values()
+            .any(|entity| entity.kind == EntityKind::Tree)
+        {
+            return Ok(());
+        }
+        if !state
+            .entities
+            .values()
+            .any(|entity| entity.kind == EntityKind::Sapling)
+        {
+            return Ok(());
+        }
+        let now = state.clock.time.get();
+        let action_id = self.next_action_id();
+        match self.submit(Action::AdvanceTime {
+            action_id,
+            target: WorldTime::new(now + SAPLING_MATURATION_DELAY),
+        })? {
+            ActionResult::Accepted(_) | ActionResult::Duplicate(_) => Ok(()),
+            ActionResult::Rejected { reason } => Err(NexusError::Persistence(format!(
+                "ensure harvestable tree rejected: {reason}"
+            ))),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn from_journal(journal: SqliteEventJournal, catch_up: CatchUpPolicy) -> NexusResult<Self> {
         let stream_id = StreamId::new(1);
         let events = journal.read_stream(stream_id)?;
@@ -173,6 +206,23 @@ impl Runtime {
                     if let DomainEvent::SaplingPlanted { schedule_id, .. } = &event.payload {
                         next_schedule_id = next_schedule_id.max(schedule_id.get() + 1);
                     }
+                }
+                DomainEvent::TreeHarvested { wood_batch_id, .. } => {
+                    next_entity_id = next_entity_id.max(wood_batch_id.get() + 1);
+                }
+                DomainEvent::CraftingProcessStarted {
+                    process_id,
+                    shelter_id,
+                    schedule_id,
+                    ..
+                } => {
+                    next_entity_id = next_entity_id
+                        .max(process_id.get() + 1)
+                        .max(shelter_id.get() + 1);
+                    next_schedule_id = next_schedule_id.max(schedule_id.get() + 1);
+                }
+                DomainEvent::CraftingProcessCompleted { shelter_id, .. } => {
+                    next_entity_id = next_entity_id.max(shelter_id.get() + 1);
                 }
                 DomainEvent::PlayerCreated { player_id, .. } => {
                     next_player_id = next_player_id.max(player_id.get() + 1);
@@ -491,6 +541,30 @@ impl Runtime {
                 to_player_id,
                 entity_id,
             ),
+            Action::HarvestTree {
+                action_id,
+                tree_id,
+                harvester_id,
+                initiated_by,
+            } => self.resolve_harvest_tree(action_id, tree_id, harvester_id, initiated_by),
+            Action::LearnShelterRecipe {
+                action_id,
+                entity_id,
+                initiated_by,
+            } => self.resolve_learn_shelter_recipe(action_id, entity_id, initiated_by),
+            Action::StartBuildShelter {
+                action_id,
+                builder_id,
+                wood_batch_id,
+                initiated_by,
+            } => {
+                self.resolve_start_build_shelter(action_id, builder_id, wood_batch_id, initiated_by)
+            }
+            Action::CancelCraftingProcess {
+                action_id,
+                process_id,
+                initiated_by,
+            } => self.resolve_cancel_crafting_process(action_id, process_id, initiated_by),
         }
     }
 
@@ -726,6 +800,195 @@ impl Runtime {
             from_player_id,
             to_player_id,
             entity_id,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn require_control(
+        &self,
+        initiated_by: Option<PlayerId>,
+        entity_id: EntityId,
+    ) -> Option<ActionResult> {
+        let Some(world) = self.state.as_ref() else {
+            return Some(ActionResult::rejected("world does not exist"));
+        };
+        if let Some(player_id) = initiated_by {
+            if !world.players.contains_key(&player_id) {
+                return Some(ActionResult::rejected("player does not exist"));
+            }
+            if !world.player_controls(player_id, entity_id) {
+                return Some(ActionResult::rejected("player does not control entity"));
+            }
+        }
+        None
+    }
+
+    fn resolve_harvest_tree(
+        &mut self,
+        action_id: ActionId,
+        tree_id: EntityId,
+        harvester_id: EntityId,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        if let Some(rejected) = self.require_control(initiated_by, harvester_id) {
+            return Ok(rejected);
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        let Some(tree) = world.entities.get(&tree_id) else {
+            return self.reject(action_id, "tree does not exist");
+        };
+        if tree.kind != EntityKind::Tree {
+            return self.reject(action_id, "entity is not a tree");
+        }
+        let Some(harvester) = world.entities.get(&harvester_id) else {
+            return self.reject(action_id, "harvester does not exist");
+        };
+        if harvester.kind != EntityKind::Traveler {
+            return self.reject(action_id, "harvester cannot gather");
+        }
+        if harvester.boundary_id != tree.boundary_id {
+            return self.reject(action_id, "tree is not in the same boundary");
+        }
+        let world_id = world.world_id();
+        let boundary_id = tree.boundary_id;
+        let wood_batch_id = EntityId::new(self.allocate_entity_id());
+        let payload = DomainEvent::TreeHarvested {
+            world_id,
+            tree_id,
+            wood_batch_id,
+            harvester_id,
+            boundary_id,
+            quantity: 1,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_learn_shelter_recipe(
+        &mut self,
+        action_id: ActionId,
+        entity_id: EntityId,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        if let Some(rejected) = self.require_control(initiated_by, entity_id) {
+            return Ok(rejected);
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        if !world.contains_entity(entity_id) {
+            return self.reject(action_id, "entity does not exist");
+        }
+        if world.knows_recipe(entity_id, RECIPE_SHELTER_V1) {
+            return self.reject(action_id, "recipe already known");
+        }
+        let world_id = world.world_id();
+        let payload = DomainEvent::RecipeKnowledgeAcquired {
+            world_id,
+            entity_id,
+            recipe_id: RECIPE_SHELTER_V1.into(),
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_start_build_shelter(
+        &mut self,
+        action_id: ActionId,
+        builder_id: EntityId,
+        wood_batch_id: EntityId,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        if let Some(rejected) = self.require_control(initiated_by, builder_id) {
+            return Ok(rejected);
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        let Some(builder) = world.entities.get(&builder_id) else {
+            return self.reject(action_id, "builder does not exist");
+        };
+        if builder.kind != EntityKind::Traveler {
+            return self.reject(action_id, "builder cannot craft");
+        }
+        if !world.knows_recipe(builder_id, RECIPE_SHELTER_V1) {
+            return self.reject(action_id, "recipe knowledge required");
+        }
+        let Some(batch) = world.entities.get(&wood_batch_id) else {
+            return self.reject(action_id, "wood batch does not exist");
+        };
+        if batch.kind != EntityKind::WoodBatch {
+            return self.reject(action_id, "entity is not a wood batch");
+        }
+        if world.holder_of(wood_batch_id) != Some(builder_id) {
+            return self.reject(action_id, "builder does not hold wood batch");
+        }
+        let world_id = world.world_id();
+        let boundary_id = builder.boundary_id;
+        let process_id = EntityId::new(self.allocate_entity_id());
+        let shelter_id = EntityId::new(self.allocate_entity_id());
+        let schedule_id = ScheduleId::new(self.allocate_schedule_id());
+        let started_at = self.next_event_time();
+        let completes_at = WorldTime::new(started_at.get() + SHELTER_BUILD_DELAY);
+        let payload = DomainEvent::CraftingProcessStarted {
+            world_id,
+            process_id,
+            recipe_id: RECIPE_SHELTER_V1.into(),
+            initiator_id: builder_id,
+            consumed_batch_id: wood_batch_id,
+            shelter_id,
+            schedule_id,
+            completes_at,
+            boundary_id,
+        };
+        let accepted = self.commit_at(action_id, world_id, payload, started_at)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_cancel_crafting_process(
+        &mut self,
+        action_id: ActionId,
+        process_id: EntityId,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        let (world_id, schedule_id, initiator_id) = {
+            let Some(world) = self.state.as_ref() else {
+                return self.reject(action_id, "world does not exist");
+            };
+            let Some(process) = world.entities.get(&process_id) else {
+                return self.reject(action_id, "process does not exist");
+            };
+            if process.kind != EntityKind::CraftingProcess {
+                return self.reject(action_id, "entity is not a crafting process");
+            }
+            let Some(schedule) = world
+                .schedules
+                .values()
+                .find(|schedule| match &schedule.kind {
+                    ScheduleKind::CompleteCraftingProcess {
+                        process_id: scheduled,
+                        ..
+                    } => *scheduled == process_id,
+                    ScheduleKind::MatureSapling { .. } => false,
+                })
+            else {
+                return self.reject(action_id, "process schedule missing");
+            };
+            let ScheduleKind::CompleteCraftingProcess { initiator_id, .. } = &schedule.kind else {
+                return self.reject(action_id, "process schedule missing");
+            };
+            (world.world_id(), schedule.id, *initiator_id)
+        };
+        if let Some(rejected) = self.require_control(initiated_by, initiator_id) {
+            return Ok(rejected);
+        }
+        let payload = DomainEvent::CraftingProcessCancelled {
+            world_id,
+            process_id,
+            schedule_id,
         };
         let accepted = self.commit(action_id, world_id, payload)?;
         Ok(ActionResult::Accepted(accepted))
@@ -1110,7 +1373,7 @@ fn evaluate_schedule(
     world_id: WorldId,
     schedule: &nexus_domain::ScheduleRecord,
 ) -> DomainEvent {
-    match schedule.kind {
+    match &schedule.kind {
         ScheduleKind::MatureSapling { sapling_id } => {
             let Some(world) = world else {
                 return DomainEvent::ScheduleVoided {
@@ -1119,16 +1382,50 @@ fn evaluate_schedule(
                     reason: "world missing".into(),
                 };
             };
-            match world.entities.get(&sapling_id) {
+            match world.entities.get(sapling_id) {
                 Some(entity) if entity.kind == EntityKind::Sapling => DomainEvent::SaplingMatured {
                     world_id,
-                    entity_id: sapling_id,
+                    entity_id: *sapling_id,
                     schedule_id: schedule.id,
                 },
                 _ => DomainEvent::ScheduleVoided {
                     world_id,
                     schedule_id: schedule.id,
                     reason: "sapling no longer present".into(),
+                },
+            }
+        }
+        ScheduleKind::CompleteCraftingProcess {
+            process_id,
+            shelter_id,
+            initiator_id,
+            consumed_batch_id,
+            recipe_id,
+        } => {
+            let Some(world) = world else {
+                return DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "world missing".into(),
+                };
+            };
+            match world.entities.get(process_id) {
+                Some(entity) if entity.kind == EntityKind::CraftingProcess => {
+                    DomainEvent::CraftingProcessCompleted {
+                        world_id,
+                        process_id: *process_id,
+                        schedule_id: schedule.id,
+                        shelter_id: *shelter_id,
+                        initiator_id: *initiator_id,
+                        consumed_batch_id: *consumed_batch_id,
+                        recipe_id: recipe_id.clone(),
+                        boundary_id: entity.boundary_id,
+                    }
+                }
+                _ => DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "crafting process no longer present".into(),
                 },
             }
         }

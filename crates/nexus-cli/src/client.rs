@@ -174,15 +174,36 @@ impl ClientSession {
 
     /// Submits a movement intention by Boundary name.
     pub fn go(&mut self, destination: &str) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::Move {
+            to_boundary: destination.into(),
+            expected_revision: self.last_revision,
+        })
+    }
+
+    /// Harvests a Tree in the current Boundary.
+    pub fn harvest(&mut self) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::HarvestTree)
+    }
+
+    /// Learns the hardcoded shelter Recipe.
+    pub fn learn_shelter(&mut self) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::LearnShelterRecipe)
+    }
+
+    /// Starts a shelter build Process from carried wood.
+    pub fn build_shelter(&mut self) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::StartBuildShelter)
+    }
+
+    /// Cancels an in-progress shelter build Process.
+    pub fn cancel_build(&mut self) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::CancelCraftingProcess)
+    }
+
+    fn submit_action(&mut self, action: ClientAction) -> std::io::Result<ActionOutcome> {
         let action_id = self.next_action_id;
         self.next_action_id += 1;
-        self.send(&ClientMessage::ActionSubmit {
-            action_id,
-            action: ClientAction::Move {
-                to_boundary: destination.into(),
-                expected_revision: self.last_revision,
-            },
-        })?;
+        self.send(&ClientMessage::ActionSubmit { action_id, action })?;
 
         let outcome = loop {
             match self.recv()? {
@@ -205,7 +226,7 @@ impl ClientSession {
                 }
                 other => {
                     return Err(std::io::Error::other(format!(
-                        "unexpected move response: {other:?}"
+                        "unexpected action response: {other:?}"
                     )));
                 }
             }

@@ -107,6 +107,7 @@ Nenhuma no slice atual.
 - Observer identity sobrevive reconnect; Action outcomes são resolvíveis
 - Player ≠ Entity; Move de Client exige control grant (`initiated_by`)
 - Session close não apaga Entity nem revoga control automaticamente
+- Crafting M9: Tree → WoodBatch → timed Process → Shelter; cancel não restaura material
 - Sem dependências gráficas no runtime
 
 ## Padrões de código

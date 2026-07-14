@@ -1,4 +1,4 @@
-//! Authoritative Event payloads for Milestones 1–8.
+//! Authoritative Event payloads for Milestones 1–9.
 
 use nexus_core::{
     AccountId, ActionId, BoundaryId, EntityId, EventId, PersonaId, PlayerId, ScheduleId, StreamId,
@@ -34,6 +34,16 @@ pub const EVENT_ENTITY_CONTROL_GRANTED: &str = "entity.control_granted";
 pub const EVENT_ENTITY_CONTROL_REVOKED: &str = "entity.control_revoked";
 /// Stable type name for [`DomainEvent::EntityControlTransferred`].
 pub const EVENT_ENTITY_CONTROL_TRANSFERRED: &str = "entity.control_transferred";
+/// Stable type name for [`DomainEvent::TreeHarvested`].
+pub const EVENT_TREE_HARVESTED: &str = "tree.harvested";
+/// Stable type name for [`DomainEvent::RecipeKnowledgeAcquired`].
+pub const EVENT_RECIPE_KNOWLEDGE_ACQUIRED: &str = "recipe.knowledge_acquired";
+/// Stable type name for [`DomainEvent::CraftingProcessStarted`].
+pub const EVENT_CRAFTING_PROCESS_STARTED: &str = "crafting.process_started";
+/// Stable type name for [`DomainEvent::CraftingProcessCancelled`].
+pub const EVENT_CRAFTING_PROCESS_CANCELLED: &str = "crafting.process_cancelled";
+/// Stable type name for [`DomainEvent::CraftingProcessCompleted`].
+pub const EVENT_CRAFTING_PROCESS_COMPLETED: &str = "crafting.process_completed";
 
 /// Payload schema version for Event envelopes.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
@@ -182,6 +192,79 @@ pub enum DomainEvent {
         /// Controlled Entity.
         entity_id: EntityId,
     },
+    /// A Tree was harvested into a WoodBatch.
+    TreeHarvested {
+        /// World identity.
+        world_id: WorldId,
+        /// Harvested Tree (removed).
+        tree_id: EntityId,
+        /// Created WoodBatch.
+        wood_batch_id: EntityId,
+        /// Entity holding the batch.
+        harvester_id: EntityId,
+        /// Boundary where harvest occurred.
+        boundary_id: BoundaryId,
+        /// Quantity of wood in the batch.
+        quantity: u32,
+    },
+    /// An Entity acquired Recipe Knowledge.
+    RecipeKnowledgeAcquired {
+        /// World identity.
+        world_id: WorldId,
+        /// Entity that learned the Recipe.
+        entity_id: EntityId,
+        /// Recipe identity.
+        recipe_id: String,
+    },
+    /// A Crafting Process started and consumed materials.
+    CraftingProcessStarted {
+        /// World identity.
+        world_id: WorldId,
+        /// Process Entity identity.
+        process_id: EntityId,
+        /// Recipe identity.
+        recipe_id: String,
+        /// Builder Entity that initiated the Process.
+        initiator_id: EntityId,
+        /// Consumed WoodBatch identity (provenance).
+        consumed_batch_id: EntityId,
+        /// Reserved Shelter identity (exists only after completion).
+        shelter_id: EntityId,
+        /// Completion schedule identity.
+        schedule_id: ScheduleId,
+        /// Due World Time for completion reevaluation.
+        completes_at: WorldTime,
+        /// Boundary where the Process occurs.
+        boundary_id: BoundaryId,
+    },
+    /// A Crafting Process was cancelled before completion.
+    CraftingProcessCancelled {
+        /// World identity.
+        world_id: WorldId,
+        /// Process Entity identity.
+        process_id: EntityId,
+        /// Cancelled schedule identity.
+        schedule_id: ScheduleId,
+    },
+    /// A Crafting Process completed and produced an output Entity.
+    CraftingProcessCompleted {
+        /// World identity.
+        world_id: WorldId,
+        /// Process Entity identity (removed on completion).
+        process_id: EntityId,
+        /// Completed schedule identity.
+        schedule_id: ScheduleId,
+        /// Produced Shelter Entity.
+        shelter_id: EntityId,
+        /// Builder Entity recorded as contributor.
+        initiator_id: EntityId,
+        /// Consumed WoodBatch identity (provenance).
+        consumed_batch_id: EntityId,
+        /// Recipe identity.
+        recipe_id: String,
+        /// Boundary where the Shelter exists.
+        boundary_id: BoundaryId,
+    },
 }
 
 impl DomainEvent {
@@ -203,6 +286,11 @@ impl DomainEvent {
             Self::EntityControlGranted { .. } => EVENT_ENTITY_CONTROL_GRANTED,
             Self::EntityControlRevoked { .. } => EVENT_ENTITY_CONTROL_REVOKED,
             Self::EntityControlTransferred { .. } => EVENT_ENTITY_CONTROL_TRANSFERRED,
+            Self::TreeHarvested { .. } => EVENT_TREE_HARVESTED,
+            Self::RecipeKnowledgeAcquired { .. } => EVENT_RECIPE_KNOWLEDGE_ACQUIRED,
+            Self::CraftingProcessStarted { .. } => EVENT_CRAFTING_PROCESS_STARTED,
+            Self::CraftingProcessCancelled { .. } => EVENT_CRAFTING_PROCESS_CANCELLED,
+            Self::CraftingProcessCompleted { .. } => EVENT_CRAFTING_PROCESS_COMPLETED,
         }
     }
 }

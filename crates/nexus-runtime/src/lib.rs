@@ -1,6 +1,6 @@
 //! Authoritative Nexus runtime orchestration.
 //!
-//! Milestones 1–8: EARST, durability, observers, and Player control grants.
+//! Milestones 1–9: EARST, durability, Player control, and crafting vertical slice.
 
 #![forbid(unsafe_code)]
 
@@ -45,12 +45,15 @@ mod tests {
         AccountId, ActionId, BoundaryId, EntityId, PlayerId, Revision, WorldId, WorldTime,
     };
     use nexus_domain::{
-        Action, CatchUpPolicy, EntityKind, SAPLING_MATURATION_DELAY, ScheduleStatus,
+        Action, CatchUpPolicy, EntityKind, RECIPE_SHELTER_V1, SAPLING_MATURATION_DELAY,
+        SHELTER_BUILD_DELAY, ScheduleStatus,
     };
     use nexus_events::{
-        EVENT_ENTITY_CONTROL_GRANTED, EVENT_ENTITY_CONTROL_REVOKED, EVENT_ENTITY_CREATED,
-        EVENT_ENTITY_MOVED, EVENT_PLAYER_CREATED, EVENT_SAPLING_MATURED, EVENT_SAPLING_PLANTED,
-        EVENT_SCHEDULE_CANCELLED, EVENT_SCHEDULE_VOIDED, EVENT_WORLD_CREATED,
+        EVENT_CRAFTING_PROCESS_CANCELLED, EVENT_CRAFTING_PROCESS_COMPLETED,
+        EVENT_CRAFTING_PROCESS_STARTED, EVENT_ENTITY_CONTROL_GRANTED, EVENT_ENTITY_CONTROL_REVOKED,
+        EVENT_ENTITY_CREATED, EVENT_ENTITY_MOVED, EVENT_PLAYER_CREATED,
+        EVENT_RECIPE_KNOWLEDGE_ACQUIRED, EVENT_SAPLING_MATURED, EVENT_SAPLING_PLANTED,
+        EVENT_SCHEDULE_CANCELLED, EVENT_SCHEDULE_VOIDED, EVENT_TREE_HARVESTED, EVENT_WORLD_CREATED,
         EVENT_WORLD_TIME_ADVANCED,
     };
 
@@ -638,6 +641,324 @@ mod tests {
                 .iter()
                 .any(|event| event.type_name() == EVENT_ENTITY_CONTROL_REVOKED)
         );
+    }
+
+    fn mature_bootstrap_tree(runtime: &mut Runtime) {
+        let now = runtime.state().expect("state").clock.time.get();
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id,
+                    target: WorldTime::new(now + SAPLING_MATURATION_DELAY),
+                })
+                .expect("mature")
+                .is_accepted()
+        );
+    }
+
+    fn harvest_and_learn(runtime: &mut Runtime) -> EntityId {
+        let revision = runtime.state().expect("state").revision;
+        let move_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::MoveEntity {
+                    action_id: move_id,
+                    entity_id: EntityId::new(1),
+                    to_boundary_id: BoundaryId::new(2),
+                    expected_revision: revision,
+                    initiated_by: None,
+                })
+                .expect("move to forest")
+                .is_accepted()
+        );
+        mature_bootstrap_tree(runtime);
+        let tree_id = runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .find(|entity| entity.kind == EntityKind::Tree)
+            .expect("tree")
+            .id;
+        let harvest_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::HarvestTree {
+                    action_id: harvest_id,
+                    tree_id,
+                    harvester_id: EntityId::new(1),
+                    initiated_by: None,
+                })
+                .expect("harvest")
+                .is_accepted()
+        );
+        let learn_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::LearnShelterRecipe {
+                    action_id: learn_id,
+                    entity_id: EntityId::new(1),
+                    initiated_by: None,
+                })
+                .expect("learn")
+                .is_accepted()
+        );
+        runtime
+            .state()
+            .expect("state")
+            .batches_held_by(EntityId::new(1))
+            .into_iter()
+            .next()
+            .expect("wood")
+    }
+
+    #[test]
+    fn crafting_slice_completes_with_provenance_and_invariants() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        let wood_batch_id = harvest_and_learn(&mut runtime);
+
+        assert!(
+            runtime
+                .submit(Action::StartBuildShelter {
+                    action_id: ActionId::new(200),
+                    builder_id: EntityId::new(1),
+                    wood_batch_id,
+                    initiated_by: None,
+                })
+                .expect("start")
+                .is_accepted()
+        );
+        let state = runtime.state().expect("state");
+        assert!(!state.contains_entity(wood_batch_id));
+        assert!(
+            !state
+                .entities
+                .values()
+                .any(|entity| entity.kind == EntityKind::Shelter)
+        );
+        assert!(
+            state
+                .entities
+                .values()
+                .any(|entity| entity.kind == EntityKind::CraftingProcess)
+        );
+
+        // Consumed materials cannot be consumed twice.
+        let rejected = runtime
+            .submit(Action::StartBuildShelter {
+                action_id: ActionId::new(201),
+                builder_id: EntityId::new(1),
+                wood_batch_id,
+                initiated_by: None,
+            })
+            .expect("reuse");
+        assert!(matches!(
+            rejected,
+            ActionResult::Rejected { reason } if reason.contains("wood")
+        ));
+
+        let now = runtime.state().expect("state").clock.time.get();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: ActionId::new(202),
+                    target: WorldTime::new(now + SHELTER_BUILD_DELAY),
+                })
+                .expect("complete")
+                .is_accepted()
+        );
+
+        let state = runtime.state().expect("state");
+        let shelter = state
+            .entities
+            .values()
+            .find(|entity| entity.kind == EntityKind::Shelter)
+            .expect("shelter");
+        assert!(
+            !state
+                .entities
+                .values()
+                .any(|entity| entity.kind == EntityKind::CraftingProcess)
+        );
+
+        let completed = runtime
+            .events()
+            .iter()
+            .rev()
+            .find(|event| event.type_name() == EVENT_CRAFTING_PROCESS_COMPLETED)
+            .expect("completion event");
+        match &completed.payload {
+            nexus_events::DomainEvent::CraftingProcessCompleted {
+                shelter_id,
+                consumed_batch_id,
+                recipe_id,
+                initiator_id,
+                ..
+            } => {
+                assert_eq!(*shelter_id, shelter.id);
+                assert_eq!(*consumed_batch_id, wood_batch_id);
+                assert_eq!(recipe_id, RECIPE_SHELTER_V1);
+                assert_eq!(*initiator_id, EntityId::new(1));
+            }
+            other => panic!("unexpected payload {other:?}"),
+        }
+
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_TREE_HARVESTED)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_RECIPE_KNOWLEDGE_ACQUIRED)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_CRAFTING_PROCESS_STARTED)
+        );
+    }
+
+    #[test]
+    fn crafting_cancel_does_not_restore_materials() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        let wood_batch_id = harvest_and_learn(&mut runtime);
+        assert!(
+            runtime
+                .submit(Action::StartBuildShelter {
+                    action_id: ActionId::new(210),
+                    builder_id: EntityId::new(1),
+                    wood_batch_id,
+                    initiated_by: None,
+                })
+                .expect("start")
+                .is_accepted()
+        );
+        let process_id = runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .find(|entity| entity.kind == EntityKind::CraftingProcess)
+            .expect("process")
+            .id;
+        assert!(
+            runtime
+                .submit(Action::CancelCraftingProcess {
+                    action_id: ActionId::new(211),
+                    process_id,
+                    initiated_by: None,
+                })
+                .expect("cancel")
+                .is_accepted()
+        );
+        let state = runtime.state().expect("state");
+        assert!(!state.contains_entity(wood_batch_id));
+        assert!(!state.contains_entity(process_id));
+        assert!(
+            !state
+                .entities
+                .values()
+                .any(|entity| entity.kind == EntityKind::Shelter)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_CRAFTING_PROCESS_CANCELLED)
+        );
+
+        let now = runtime.state().expect("state").clock.time.get();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: ActionId::new(212),
+                    target: WorldTime::new(now + SHELTER_BUILD_DELAY),
+                })
+                .expect("advance")
+                .is_accepted()
+        );
+        assert!(
+            !runtime
+                .state()
+                .expect("state")
+                .entities
+                .values()
+                .any(|entity| entity.kind == EntityKind::Shelter)
+        );
+    }
+
+    #[test]
+    fn crafting_process_survives_restart_until_completion() {
+        let dir = std::env::temp_dir().join(format!(
+            "nexus-craft-restart-{}-{}",
+            std::process::id(),
+            WorldTime::new(1).get()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("events.sqlite");
+
+        let wood_batch_id = {
+            let mut runtime =
+                Runtime::open_or_bootstrap_sqlite(&path, "seed", "traveler").expect("bootstrap");
+            let wood = harvest_and_learn(&mut runtime);
+            let start_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::StartBuildShelter {
+                        action_id: start_id,
+                        builder_id: EntityId::new(1),
+                        wood_batch_id: wood,
+                        initiated_by: None,
+                    })
+                    .expect("start")
+                    .is_accepted()
+            );
+            wood
+        };
+
+        let mut runtime = Runtime::open_sqlite(&path).expect("reopen");
+        assert!(
+            runtime
+                .state()
+                .expect("state")
+                .entities
+                .values()
+                .any(|entity| entity.kind == EntityKind::CraftingProcess)
+        );
+        assert!(
+            !runtime
+                .state()
+                .expect("state")
+                .contains_entity(wood_batch_id)
+        );
+
+        let now = runtime.state().expect("state").clock.time.get();
+        let complete_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: complete_id,
+                    target: WorldTime::new(now + SHELTER_BUILD_DELAY),
+                })
+                .expect("complete")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .state()
+                .expect("state")
+                .entities
+                .values()
+                .any(|entity| entity.kind == EntityKind::Shelter)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

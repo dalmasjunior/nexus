@@ -36,6 +36,12 @@ pub struct WorldState {
     /// Active Entity control grants keyed by (player, entity).
     #[serde(default)]
     pub controls: BTreeMap<(PlayerId, EntityId), ControlGrant>,
+    /// Recipe Knowledge held by Entities: (entity_id, recipe_id).
+    #[serde(default)]
+    pub knowledge: BTreeSet<(EntityId, String)>,
+    /// Material batch holdings: batch Entity → holder Entity.
+    #[serde(default)]
+    pub holdings: BTreeMap<EntityId, EntityId>,
 }
 
 impl WorldState {
@@ -89,6 +95,27 @@ impl WorldState {
             .values()
             .filter(|grant| grant.player_id == player_id)
             .map(|grant| grant.entity_id)
+            .collect()
+    }
+
+    /// Returns true when an Entity knows a Recipe.
+    #[must_use]
+    pub fn knows_recipe(&self, entity_id: EntityId, recipe_id: &str) -> bool {
+        self.knowledge.contains(&(entity_id, recipe_id.to_owned()))
+    }
+
+    /// Returns the holder of a material batch, if any.
+    #[must_use]
+    pub fn holder_of(&self, batch_id: EntityId) -> Option<EntityId> {
+        self.holdings.get(&batch_id).copied()
+    }
+
+    /// Returns material batches held by an Entity.
+    #[must_use]
+    pub fn batches_held_by(&self, holder_id: EntityId) -> Vec<EntityId> {
+        self.holdings
+            .iter()
+            .filter_map(|(batch_id, holder)| (*holder == holder_id).then_some(*batch_id))
             .collect()
     }
 
@@ -164,6 +191,22 @@ impl WorldState {
                     "  - {} controls {}",
                     grant.player_id, grant.entity_id
                 ));
+            }
+        }
+        lines.push("knowledge:".into());
+        if self.knowledge.is_empty() {
+            lines.push("  (none)".into());
+        } else {
+            for (entity_id, recipe_id) in &self.knowledge {
+                lines.push(format!("  - {entity_id} knows {recipe_id}"));
+            }
+        }
+        lines.push("holdings:".into());
+        if self.holdings.is_empty() {
+            lines.push("  (none)".into());
+        } else {
+            for (batch_id, holder_id) in &self.holdings {
+                lines.push(format!("  - {holder_id} holds {batch_id}"));
             }
         }
         lines.join("\n")

@@ -19,6 +19,12 @@ pub enum EntityKind {
     Sapling,
     /// Mature tree produced by schedule reevaluation.
     Tree,
+    /// Material batch of harvested wood (Milestone 9).
+    WoodBatch,
+    /// In-progress crafting Process (Milestone 9).
+    CraftingProcess,
+    /// Persistent crafted shelter output (Milestone 9).
+    Shelter,
 }
 
 /// Materialized Entity state.

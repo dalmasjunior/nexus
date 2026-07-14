@@ -14,7 +14,7 @@ mod snapshot;
 mod state;
 mod world;
 
-pub use action::{Action, SAPLING_MATURATION_DELAY};
+pub use action::{Action, RECIPE_SHELTER_V1, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY};
 pub use entity::{EntityKind, EntityLifecycle, EntityRecord};
 pub use observer::Lens;
 pub use player::{ControlGrant, PersonaRecord, PlayerRecord};

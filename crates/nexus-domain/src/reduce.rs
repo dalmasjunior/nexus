@@ -120,6 +120,71 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             *to_player_id,
             *entity_id,
         ),
+        DomainEvent::TreeHarvested {
+            world_id,
+            tree_id,
+            wood_batch_id,
+            harvester_id,
+            boundary_id,
+            ..
+        } => apply_tree_harvested(
+            state,
+            event,
+            *world_id,
+            *tree_id,
+            *wood_batch_id,
+            *harvester_id,
+            *boundary_id,
+        ),
+        DomainEvent::RecipeKnowledgeAcquired {
+            world_id,
+            entity_id,
+            recipe_id,
+        } => apply_recipe_knowledge(state, event, *world_id, *entity_id, recipe_id),
+        DomainEvent::CraftingProcessStarted {
+            world_id,
+            process_id,
+            recipe_id,
+            initiator_id,
+            consumed_batch_id,
+            shelter_id,
+            schedule_id,
+            completes_at,
+            boundary_id,
+        } => apply_crafting_started(
+            state,
+            event,
+            *world_id,
+            *process_id,
+            recipe_id,
+            *initiator_id,
+            *consumed_batch_id,
+            *shelter_id,
+            *schedule_id,
+            *completes_at,
+            *boundary_id,
+        ),
+        DomainEvent::CraftingProcessCancelled {
+            world_id,
+            process_id,
+            schedule_id,
+        } => apply_crafting_cancelled(state, event, *world_id, *process_id, *schedule_id),
+        DomainEvent::CraftingProcessCompleted {
+            world_id,
+            process_id,
+            schedule_id,
+            shelter_id,
+            boundary_id,
+            ..
+        } => apply_crafting_completed(
+            state,
+            event,
+            *world_id,
+            *process_id,
+            *schedule_id,
+            *shelter_id,
+            *boundary_id,
+        ),
     }
 }
 
@@ -188,6 +253,8 @@ fn apply_world_created(
         players: BTreeMap::new(),
         personas: BTreeMap::new(),
         controls: BTreeMap::new(),
+        knowledge: BTreeSet::new(),
+        holdings: BTreeMap::new(),
     });
     Ok(())
 }
@@ -235,6 +302,16 @@ fn apply_entity_moved(
         return Err(NexusError::Invariant("destination boundary missing"));
     }
     entity.boundary_id = to_boundary_id;
+    let carried: Vec<_> = world
+        .holdings
+        .iter()
+        .filter_map(|(batch_id, holder)| (*holder == entity_id).then_some(*batch_id))
+        .collect();
+    for batch_id in carried {
+        if let Some(batch) = world.entities.get_mut(&batch_id) {
+            batch.boundary_id = to_boundary_id;
+        }
+    }
     touch(world, event);
     Ok(())
 }
@@ -473,6 +550,174 @@ fn apply_control_transferred(
     world.controls.insert(
         (to_player_id, entity_id),
         ControlGrant::new(to_player_id, entity_id),
+    );
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_tree_harvested(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    tree_id: nexus_core::EntityId,
+    wood_batch_id: nexus_core::EntityId,
+    harvester_id: nexus_core::EntityId,
+    boundary_id: nexus_core::BoundaryId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    let tree = world
+        .entities
+        .remove(&tree_id)
+        .ok_or(NexusError::Invariant("harvested tree missing"))?;
+    if tree.kind != EntityKind::Tree {
+        return Err(NexusError::Invariant("harvested entity is not a tree"));
+    }
+    if !world.contains_entity(harvester_id) {
+        return Err(NexusError::Invariant("harvester missing"));
+    }
+    if world.contains_entity(wood_batch_id) {
+        return Err(NexusError::Invariant("duplicate wood batch identity"));
+    }
+    world.entities.insert(
+        wood_batch_id,
+        EntityRecord::active(wood_batch_id, "wood", EntityKind::WoodBatch, boundary_id),
+    );
+    world.holdings.insert(wood_batch_id, harvester_id);
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_recipe_knowledge(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    entity_id: nexus_core::EntityId,
+    recipe_id: &str,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if !world.contains_entity(entity_id) {
+        return Err(NexusError::Invariant("knowledge entity missing"));
+    }
+    world.knowledge.insert((entity_id, recipe_id.into()));
+    touch(world, event);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_crafting_started(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    process_id: nexus_core::EntityId,
+    recipe_id: &str,
+    initiator_id: nexus_core::EntityId,
+    consumed_batch_id: nexus_core::EntityId,
+    shelter_id: nexus_core::EntityId,
+    schedule_id: nexus_core::ScheduleId,
+    completes_at: nexus_core::WorldTime,
+    boundary_id: nexus_core::BoundaryId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if world.contains_entity(process_id) {
+        return Err(NexusError::Invariant("duplicate process identity"));
+    }
+    if world.contains_entity(shelter_id) {
+        return Err(NexusError::Invariant("reserved shelter already exists"));
+    }
+    if !world.contains_entity(initiator_id) {
+        return Err(NexusError::Invariant("process initiator missing"));
+    }
+    let batch = world
+        .entities
+        .remove(&consumed_batch_id)
+        .ok_or(NexusError::Invariant("consumed batch missing"))?;
+    if batch.kind != EntityKind::WoodBatch {
+        return Err(NexusError::Invariant("consumed entity is not wood"));
+    }
+    world
+        .holdings
+        .remove(&consumed_batch_id)
+        .ok_or(NexusError::Invariant("consumed holding missing"))?;
+    if world.schedules.contains_key(&schedule_id) {
+        return Err(NexusError::Invariant("duplicate process schedule"));
+    }
+    world.entities.insert(
+        process_id,
+        EntityRecord::active(
+            process_id,
+            "shelter-build",
+            EntityKind::CraftingProcess,
+            boundary_id,
+        ),
+    );
+    world.schedules.insert(
+        schedule_id,
+        ScheduleRecord {
+            id: schedule_id,
+            due_at: completes_at,
+            kind: ScheduleKind::CompleteCraftingProcess {
+                process_id,
+                shelter_id,
+                initiator_id,
+                consumed_batch_id,
+                recipe_id: recipe_id.into(),
+            },
+        },
+    );
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_crafting_cancelled(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    process_id: nexus_core::EntityId,
+    schedule_id: nexus_core::ScheduleId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    let process = world
+        .entities
+        .remove(&process_id)
+        .ok_or(NexusError::Invariant("cancelled process missing"))?;
+    if process.kind != EntityKind::CraftingProcess {
+        return Err(NexusError::Invariant("cancelled entity is not a process"));
+    }
+    world
+        .schedules
+        .remove(&schedule_id)
+        .ok_or(NexusError::Invariant("cancelled process schedule missing"))?;
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_crafting_completed(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    process_id: nexus_core::EntityId,
+    schedule_id: nexus_core::ScheduleId,
+    shelter_id: nexus_core::EntityId,
+    boundary_id: nexus_core::BoundaryId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    let process = world
+        .entities
+        .remove(&process_id)
+        .ok_or(NexusError::Invariant("completed process missing"))?;
+    if process.kind != EntityKind::CraftingProcess {
+        return Err(NexusError::Invariant("completed entity is not a process"));
+    }
+    world
+        .schedules
+        .remove(&schedule_id)
+        .ok_or(NexusError::Invariant("completed process schedule missing"))?;
+    if world.contains_entity(shelter_id) {
+        return Err(NexusError::Invariant("duplicate shelter identity"));
+    }
+    world.entities.insert(
+        shelter_id,
+        EntityRecord::active(shelter_id, "shelter", EntityKind::Shelter, boundary_id),
     );
     touch(world, event);
     Ok(())

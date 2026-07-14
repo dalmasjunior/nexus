@@ -1,4 +1,4 @@
-//! Domain Actions for Milestones 1–8.
+//! Domain Actions for Milestones 1–9.
 
 use nexus_core::{
     AccountId, ActionId, BoundaryId, EntityId, PlayerId, Revision, ScheduleId, WorldTime,
@@ -6,6 +6,12 @@ use nexus_core::{
 
 /// Maturation delay in World Time units after planting a sapling.
 pub const SAPLING_MATURATION_DELAY: u64 = 3;
+
+/// World Time units required to complete a shelter build Process.
+pub const SHELTER_BUILD_DELAY: u64 = 3;
+
+/// Hardcoded Recipe identity for the Milestone 9 shelter vertical slice.
+pub const RECIPE_SHELTER_V1: &str = "shelter_v1";
 
 /// Requested changes submitted to Resolution.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +121,46 @@ pub enum Action {
         /// Entity whose control is transferred.
         entity_id: EntityId,
     },
+    /// Harvest a Tree into a WoodBatch held by a controlled Entity.
+    HarvestTree {
+        /// Action identity.
+        action_id: ActionId,
+        /// Tree to harvest.
+        tree_id: EntityId,
+        /// Entity performing the harvest (must be controlled when initiated_by is set).
+        harvester_id: EntityId,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
+    /// Acquire hardcoded shelter Recipe Knowledge for a controlled Entity.
+    LearnShelterRecipe {
+        /// Action identity.
+        action_id: ActionId,
+        /// Entity acquiring Knowledge.
+        entity_id: EntityId,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
+    /// Start a timed shelter build Process, consuming one WoodBatch.
+    StartBuildShelter {
+        /// Action identity.
+        action_id: ActionId,
+        /// Builder Entity (must hold the wood batch).
+        builder_id: EntityId,
+        /// WoodBatch to consume.
+        wood_batch_id: EntityId,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
+    /// Cancel an in-progress Crafting Process without restoring consumed materials.
+    CancelCraftingProcess {
+        /// Action identity.
+        action_id: ActionId,
+        /// Process to cancel.
+        process_id: EntityId,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
 }
 
 impl Action {
@@ -133,7 +179,11 @@ impl Action {
             | Self::CreatePersona { action_id, .. }
             | Self::GrantEntityControl { action_id, .. }
             | Self::RevokeEntityControl { action_id, .. }
-            | Self::TransferEntityControl { action_id, .. } => *action_id,
+            | Self::TransferEntityControl { action_id, .. }
+            | Self::HarvestTree { action_id, .. }
+            | Self::LearnShelterRecipe { action_id, .. }
+            | Self::StartBuildShelter { action_id, .. }
+            | Self::CancelCraftingProcess { action_id, .. } => *action_id,
         }
     }
 }

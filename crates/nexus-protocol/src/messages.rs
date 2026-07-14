@@ -80,6 +80,14 @@ pub enum ClientAction {
     },
     /// Revoke this Session Player's control of their controlled Entity.
     RevokeControl,
+    /// Harvest a Tree in the current Boundary into carried wood.
+    HarvestTree,
+    /// Learn the hardcoded shelter Recipe.
+    LearnShelterRecipe,
+    /// Start building a shelter from carried wood.
+    StartBuildShelter,
+    /// Cancel the controlled Entity's in-progress shelter build.
+    CancelCraftingProcess,
 }
 
 /// Messages sent by the runtime to Clients.

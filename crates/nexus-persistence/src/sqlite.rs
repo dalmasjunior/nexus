@@ -478,27 +478,44 @@ impl SqliteEventJournal {
                 let kind = ScheduleKind::MatureSapling {
                     sapling_id: *entity_id,
                 };
-                let kind_json = serde_json::to_string(&kind).map_err(|error| {
-                    NexusError::Persistence(format!("serialize schedule kind: {error}"))
-                })?;
-                tx.execute(
-                    "
-                    INSERT INTO schedules (
-                        schedule_id, world_id, due_at, kind_json, status, updated_commit_position
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                    ",
-                    params![
-                        schedule_id.get(),
-                        world_id.get(),
-                        matures_at.get(),
-                        kind_json,
-                        ScheduleStatus::Pending.as_str(),
-                        event.commit_position,
-                    ],
-                )
-                .map_err(|error| NexusError::Persistence(format!("insert schedule: {error}")))?;
+                Self::insert_pending_schedule(
+                    tx,
+                    *schedule_id,
+                    *world_id,
+                    *matures_at,
+                    &kind,
+                    event.commit_position,
+                )?;
             }
-            DomainEvent::SaplingMatured { schedule_id, .. } => {
+            DomainEvent::CraftingProcessStarted {
+                world_id,
+                process_id,
+                recipe_id,
+                initiator_id,
+                consumed_batch_id,
+                shelter_id,
+                schedule_id,
+                completes_at,
+                ..
+            } => {
+                let kind = ScheduleKind::CompleteCraftingProcess {
+                    process_id: *process_id,
+                    shelter_id: *shelter_id,
+                    initiator_id: *initiator_id,
+                    consumed_batch_id: *consumed_batch_id,
+                    recipe_id: recipe_id.clone(),
+                };
+                Self::insert_pending_schedule(
+                    tx,
+                    *schedule_id,
+                    *world_id,
+                    *completes_at,
+                    &kind,
+                    event.commit_position,
+                )?;
+            }
+            DomainEvent::SaplingMatured { schedule_id, .. }
+            | DomainEvent::CraftingProcessCompleted { schedule_id, .. } => {
                 Self::set_schedule_status(
                     tx,
                     *schedule_id,
@@ -514,7 +531,8 @@ impl SqliteEventJournal {
                     event.commit_position,
                 )?;
             }
-            DomainEvent::ScheduleCancelled { schedule_id, .. } => {
+            DomainEvent::ScheduleCancelled { schedule_id, .. }
+            | DomainEvent::CraftingProcessCancelled { schedule_id, .. } => {
                 Self::set_schedule_status(
                     tx,
                     *schedule_id,
@@ -524,6 +542,36 @@ impl SqliteEventJournal {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn insert_pending_schedule(
+        tx: &Transaction<'_>,
+        schedule_id: ScheduleId,
+        world_id: WorldId,
+        due_at: WorldTime,
+        kind: &ScheduleKind,
+        commit_position: u64,
+    ) -> NexusResult<()> {
+        let kind_json = serde_json::to_string(kind).map_err(|error| {
+            NexusError::Persistence(format!("serialize schedule kind: {error}"))
+        })?;
+        tx.execute(
+            "
+            INSERT INTO schedules (
+                schedule_id, world_id, due_at, kind_json, status, updated_commit_position
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ",
+            params![
+                schedule_id.get(),
+                world_id.get(),
+                due_at.get(),
+                kind_json,
+                ScheduleStatus::Pending.as_str(),
+                commit_position,
+            ],
+        )
+        .map_err(|error| NexusError::Persistence(format!("insert schedule: {error}")))?;
         Ok(())
     }
 

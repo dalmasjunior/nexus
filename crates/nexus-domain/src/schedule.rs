@@ -7,12 +7,25 @@ use nexus_core::{EntityId, ScheduleId, WorldId, WorldTime};
 use serde::{Deserialize, Serialize};
 
 /// Kind of scheduled reevaluation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScheduleKind {
     /// Reevaluate whether a Sapling should mature into a Tree.
     MatureSapling {
         /// Sapling Entity under evaluation.
         sapling_id: EntityId,
+    },
+    /// Reevaluate whether a Crafting Process should complete.
+    CompleteCraftingProcess {
+        /// Process Entity under evaluation.
+        process_id: EntityId,
+        /// Reserved Shelter identity produced only on completion.
+        shelter_id: EntityId,
+        /// Builder recorded as contributor.
+        initiator_id: EntityId,
+        /// Consumed WoodBatch identity for provenance.
+        consumed_batch_id: EntityId,
+        /// Recipe identity for provenance.
+        recipe_id: String,
     },
 }
 
@@ -91,11 +104,11 @@ pub struct DurableSchedule {
 impl DurableSchedule {
     /// Returns the in-memory pending record view.
     #[must_use]
-    pub const fn as_pending_record(&self) -> ScheduleRecord {
+    pub fn as_pending_record(&self) -> ScheduleRecord {
         ScheduleRecord {
             id: self.id,
             due_at: self.due_at,
-            kind: self.kind,
+            kind: self.kind.clone(),
         }
     }
 }

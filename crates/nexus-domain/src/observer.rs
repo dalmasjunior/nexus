@@ -63,6 +63,28 @@ impl WorldState {
         lines.push(format!("revision: {}", self.revision));
         lines.push(format!("world_time: {}", self.clock.time));
         lines.push(format!("you: {} ({:?}) @ {here}", body.name, body.kind));
+        let carried = self.batches_held_by(body.id);
+        if !carried.is_empty() {
+            lines.push("carrying:".into());
+            for batch_id in carried {
+                if let Some(batch) = self.entities.get(&batch_id) {
+                    lines.push(format!("  - {} ({:?})", batch.name, batch.kind));
+                }
+            }
+        }
+        let known: Vec<_> = self
+            .knowledge
+            .iter()
+            .filter_map(|(entity_id, recipe_id)| {
+                (*entity_id == body.id).then_some(recipe_id.as_str())
+            })
+            .collect();
+        if !known.is_empty() {
+            lines.push("knowledge:".into());
+            for recipe_id in known {
+                lines.push(format!("  - {recipe_id}"));
+            }
+        }
         lines.push("here:".into());
         for entity in self
             .entities

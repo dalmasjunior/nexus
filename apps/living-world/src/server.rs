@@ -22,13 +22,16 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     info!(path = %journal_path.display(), "opening durable event journal");
     let catch_up = CatchUpPolicy::from_env();
     info!(?catch_up, "downtime catch-up policy");
-    let runtime = Runtime::open_or_bootstrap_sqlite_with_catch_up(
+    let mut runtime = Runtime::open_or_bootstrap_sqlite_with_catch_up(
         &journal_path,
         "living-world",
         "traveler",
         catch_up,
     )
     .map_err(|error| std::io::Error::other(error.to_string()))?;
+    runtime
+        .ensure_harvestable_tree()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
     let state = Arc::new(Mutex::new(WorldHost { runtime }));
     spawn_world_ticker(Arc::clone(&state));
     let listener = TcpListener::bind(bind)?;
@@ -268,6 +271,16 @@ fn dispatch(
                 ClientAction::RevokeControl => {
                     submit_revoke_control(host, observer, player, action_id)
                 }
+                ClientAction::HarvestTree => submit_harvest_tree(host, observer, player, action_id),
+                ClientAction::LearnShelterRecipe => {
+                    submit_learn_recipe(host, observer, player, action_id)
+                }
+                ClientAction::StartBuildShelter => {
+                    submit_start_build(host, observer, player, action_id)
+                }
+                ClientAction::CancelCraftingProcess => {
+                    submit_cancel_craft(host, observer, player, action_id)
+                }
             };
             send(
                 writer,
@@ -497,6 +510,176 @@ fn submit_move(
         initiated_by: Some(player_id),
     };
 
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_harvest_tree(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(harvester_id) = controlled_entity(state, player_id) else {
+        return ActionOutcome::Rejected {
+            reason: "player does not control entity".into(),
+        };
+    };
+    let Some(harvester) = state.entities.get(&harvester_id) else {
+        return ActionOutcome::Rejected {
+            reason: "harvester does not exist".into(),
+        };
+    };
+    let Some(tree_id) = state
+        .entities
+        .values()
+        .find(|entity| {
+            entity.kind == EntityKind::Tree && entity.boundary_id == harvester.boundary_id
+        })
+        .map(|entity| entity.id)
+    else {
+        return ActionOutcome::Rejected {
+            reason: "no tree in current boundary".into(),
+        };
+    };
+    let action = Action::HarvestTree {
+        action_id: host.runtime.next_action_id(),
+        tree_id,
+        harvester_id,
+        initiated_by: Some(player_id),
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_learn_recipe(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(entity_id) = controlled_entity(state, player_id) else {
+        return ActionOutcome::Rejected {
+            reason: "player does not control entity".into(),
+        };
+    };
+    let action = Action::LearnShelterRecipe {
+        action_id: host.runtime.next_action_id(),
+        entity_id,
+        initiated_by: Some(player_id),
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_start_build(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(builder_id) = controlled_entity(state, player_id) else {
+        return ActionOutcome::Rejected {
+            reason: "player does not control entity".into(),
+        };
+    };
+    let Some(wood_batch_id) = state.batches_held_by(builder_id).into_iter().next() else {
+        return ActionOutcome::Rejected {
+            reason: "builder does not hold wood batch".into(),
+        };
+    };
+    let action = Action::StartBuildShelter {
+        action_id: host.runtime.next_action_id(),
+        builder_id,
+        wood_batch_id,
+        initiated_by: Some(player_id),
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_cancel_craft(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(builder_id) = controlled_entity(state, player_id) else {
+        return ActionOutcome::Rejected {
+            reason: "player does not control entity".into(),
+        };
+    };
+    let Some(builder) = state.entities.get(&builder_id) else {
+        return ActionOutcome::Rejected {
+            reason: "builder does not exist".into(),
+        };
+    };
+    let builder_boundary = builder.boundary_id;
+    let Some(process_id) = state
+        .entities
+        .values()
+        .find(|entity| {
+            entity.kind == EntityKind::CraftingProcess && entity.boundary_id == builder_boundary
+        })
+        .map(|entity| entity.id)
+    else {
+        return ActionOutcome::Rejected {
+            reason: "process does not exist".into(),
+        };
+    };
+    let action = Action::CancelCraftingProcess {
+        action_id: host.runtime.next_action_id(),
+        process_id,
+        initiated_by: Some(player_id),
+    };
     let outcome = submit_action(&mut host, action);
     remember_outcome(&mut host, observer_id, client_action_id, outcome)
 }

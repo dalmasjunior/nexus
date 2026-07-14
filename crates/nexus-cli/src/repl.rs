@@ -41,6 +41,7 @@ enum CommandOutcome {
     Quit,
 }
 
+#[allow(clippy::too_many_lines)]
 fn handle_command(session: &mut ClientSession, command: &str) -> CommandOutcome {
     let mut parts = command.split_whitespace();
     let Some(verb) = parts.next() else {
@@ -112,6 +113,34 @@ fn handle_command(session: &mut ClientSession, command: &str) -> CommandOutcome 
             }
             CommandOutcome::Continue
         }
+        "harvest" => {
+            report_simple(session.harvest(), "harvested wood", "cannot harvest");
+            CommandOutcome::Continue
+        }
+        "learn" => {
+            report_simple(
+                session.learn_shelter(),
+                "learned shelter recipe",
+                "cannot learn",
+            );
+            CommandOutcome::Continue
+        }
+        "build" => {
+            report_simple(
+                session.build_shelter(),
+                "started shelter build",
+                "cannot build",
+            );
+            CommandOutcome::Continue
+        }
+        "cancel-build" => {
+            report_simple(
+                session.cancel_build(),
+                "cancelled shelter build",
+                "cannot cancel",
+            );
+            CommandOutcome::Continue
+        }
         "quit" | "exit" | "q" => CommandOutcome::Quit,
         "events" => {
             println!("event history is owned by the World host; Clients receive projections only");
@@ -124,11 +153,28 @@ fn handle_command(session: &mut ClientSession, command: &str) -> CommandOutcome 
     }
 }
 
+fn report_simple(result: std::io::Result<ActionOutcome>, accepted: &str, rejected_prefix: &str) {
+    match result {
+        Ok(ActionOutcome::Accepted) => {
+            println!("{accepted}.");
+        }
+        Ok(ActionOutcome::Duplicate) => println!("that action was already processed"),
+        Ok(ActionOutcome::Rejected { reason }) => {
+            println!("{rejected_prefix}: {reason}");
+        }
+        Err(error) => println!("{rejected_prefix}: {error}"),
+    }
+}
+
 fn print_help() {
     println!("commands:");
     println!("  look            request a projection from the World host");
     println!("  sync            resynchronize subscription from current cursor");
     println!("  go <place>      submit a movement Action (village | forest)");
+    println!("  harvest         gather wood from a Tree here");
+    println!("  learn           acquire shelter recipe Knowledge");
+    println!("  build           start a timed shelter Crafting Process");
+    println!("  cancel-build    interrupt the Process (materials stay consumed)");
     println!("  resolve <id>    resolve a previously submitted Action outcome");
     println!("  help            show this help");
     println!("  quit            disconnect the Client");

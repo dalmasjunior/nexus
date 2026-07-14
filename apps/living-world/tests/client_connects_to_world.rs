@@ -238,12 +238,10 @@ fn player_control_survives_reconnect_and_revoke_blocks_move() {
         }
     ));
     let (ServerMessage::ProjectionDelta {
-        text: after_return,
-        ..
+        text: after_return, ..
     }
     | ServerMessage::ProjectionSnapshot {
-        text: after_return,
-        ..
+        text: after_return, ..
     }) = wire.recv()
     else {
         panic!("expected projection after reconnect move");
