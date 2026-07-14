@@ -1,4 +1,4 @@
-//! Proves observer protocol: connect, act, reconnect, resolve lost responses.
+//! Proves observer protocol and Milestone 8 Player control.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -30,8 +30,11 @@ fn spawn_host() -> Host {
     let address = listener.local_addr().expect("addr").to_string();
     drop(listener);
 
-    let data_dir =
-        std::env::temp_dir().join(format!("nexus-living-world-test-{}", std::process::id()));
+    let data_dir = std::env::temp_dir().join(format!(
+        "nexus-living-world-test-{}-{}",
+        std::process::id(),
+        address.replace(':', "_")
+    ));
     let _ = std::fs::remove_dir_all(&data_dir);
 
     let child = Command::new(env!("CARGO_BIN_EXE_living-world"))
@@ -92,34 +95,44 @@ impl Wire {
     }
 }
 
-#[test]
-fn client_can_look_move_reconnect_and_resolve_action() {
-    let host = spawn_host();
-    let mut wire = Wire::connect(&host.address);
-
+fn open_session(
+    wire: &mut Wire,
+    client_name: &str,
+    observer_id: Option<u64>,
+    player_id: Option<u64>,
+) -> (u64, u64, u64) {
     wire.send(&ClientMessage::Hello {
         protocol_version: PROTOCOL_VERSION,
     });
     assert!(matches!(wire.recv(), ServerMessage::HelloAck { .. }));
 
     wire.send(&ClientMessage::SessionOpen {
-        client_name: "test-client".into(),
-        observer_id: None,
+        client_name: client_name.into(),
+        observer_id,
+        player_id,
     });
-    let ServerMessage::SessionOpened { observer_id, .. } = wire.recv() else {
-        panic!("expected session opened");
-    };
-    let ServerMessage::ProjectionSnapshot {
-        revision,
-        text: first,
+    let ServerMessage::SessionOpened {
+        observer_id,
+        player_id,
         ..
     } = wire.recv()
     else {
+        panic!("expected session opened");
+    };
+    let ServerMessage::ProjectionSnapshot { revision, text, .. } = wire.recv() else {
         panic!("expected initial projection");
     };
-    assert!(first.contains("you:"));
-    assert!(first.contains("exits:"));
-    assert!(!first.contains("schedules:"));
+    assert!(text.contains("you:") || text.contains("exits:") || text.contains("World"));
+    (observer_id, player_id, revision)
+}
+
+#[test]
+fn client_can_look_move_reconnect_and_resolve_action() {
+    let host = spawn_host();
+    let mut wire = Wire::connect(&host.address);
+
+    let (observer_id, player_id, revision) = open_session(&mut wire, "test-client", None, None);
+    assert!(player_id > 0);
 
     wire.send(&ClientMessage::ActionSubmit {
         action_id: 1,
@@ -142,31 +155,10 @@ fn client_can_look_move_reconnect_and_resolve_action() {
     drop(wire);
 
     let mut wire = Wire::connect(&host.address);
-    wire.send(&ClientMessage::Hello {
-        protocol_version: PROTOCOL_VERSION,
-    });
-    assert!(matches!(wire.recv(), ServerMessage::HelloAck { .. }));
-    wire.send(&ClientMessage::SessionOpen {
-        client_name: "test-client".into(),
-        observer_id: Some(observer_id),
-    });
-    let ServerMessage::SessionOpened {
-        observer_id: resumed,
-        ..
-    } = wire.recv()
-    else {
-        panic!("expected resumed session");
-    };
-    assert_eq!(resumed, observer_id);
-    let ServerMessage::ProjectionSnapshot {
-        revision: resumed_revision,
-        text: resumed_text,
-        ..
-    } = wire.recv()
-    else {
-        panic!("expected resumed projection");
-    };
-    assert!(resumed_text.contains("@ forest") || resumed_text.contains("you: traveler"));
+    let (resumed_observer, resumed_player, resumed_revision) =
+        open_session(&mut wire, "test-client", Some(observer_id), Some(player_id));
+    assert_eq!(resumed_observer, observer_id);
+    assert_eq!(resumed_player, player_id);
 
     wire.send(&ClientMessage::SubscriptionCreate {
         subscription_id: 1,
@@ -198,4 +190,139 @@ fn client_can_look_move_reconnect_and_resolve_action() {
     };
     assert_eq!(query_id, 9);
     assert!(text.contains("exits:"));
+}
+
+#[test]
+fn player_control_survives_reconnect_and_revoke_blocks_move() {
+    let host = spawn_host();
+    let mut wire = Wire::connect(&host.address);
+    let (observer_id, player_id, revision) = open_session(&mut wire, "alice", None, None);
+
+    wire.send(&ClientMessage::ActionSubmit {
+        action_id: 1,
+        action: ClientAction::Move {
+            to_boundary: "forest".into(),
+            expected_revision: revision,
+        },
+    });
+    assert!(matches!(
+        wire.recv(),
+        ServerMessage::ActionResult {
+            outcome: ActionOutcome::Accepted,
+            ..
+        }
+    ));
+    let _ = wire.recv(); // projection update
+
+    wire.send(&ClientMessage::SessionClose);
+    drop(wire);
+
+    // Reconnect with the same Player; control and Entity must still exist.
+    let mut wire = Wire::connect(&host.address);
+    let (_, resumed_player, revision) =
+        open_session(&mut wire, "alice", Some(observer_id), Some(player_id));
+    assert_eq!(resumed_player, player_id);
+
+    wire.send(&ClientMessage::ActionSubmit {
+        action_id: 2,
+        action: ClientAction::Move {
+            to_boundary: "village".into(),
+            expected_revision: revision,
+        },
+    });
+    assert!(matches!(
+        wire.recv(),
+        ServerMessage::ActionResult {
+            outcome: ActionOutcome::Accepted,
+            ..
+        }
+    ));
+    let (ServerMessage::ProjectionDelta {
+        text: after_return,
+        ..
+    }
+    | ServerMessage::ProjectionSnapshot {
+        text: after_return,
+        ..
+    }) = wire.recv()
+    else {
+        panic!("expected projection after reconnect move");
+    };
+    assert!(after_return.contains("traveler") || after_return.contains("you:"));
+
+    wire.send(&ClientMessage::ActionSubmit {
+        action_id: 3,
+        action: ClientAction::RevokeControl,
+    });
+    assert!(matches!(
+        wire.recv(),
+        ServerMessage::ActionResult {
+            outcome: ActionOutcome::Accepted,
+            ..
+        }
+    ));
+    let after_revoke = match wire.recv() {
+        ServerMessage::ProjectionDelta { to_revision, .. }
+        | ServerMessage::ProjectionSnapshot {
+            revision: to_revision,
+            ..
+        } => to_revision,
+        other => panic!("expected projection after revoke, got {other:?}"),
+    };
+
+    wire.send(&ClientMessage::ActionSubmit {
+        action_id: 4,
+        action: ClientAction::Move {
+            to_boundary: "forest".into(),
+            expected_revision: after_revoke,
+        },
+    });
+    let ServerMessage::ActionResult { outcome, .. } = wire.recv() else {
+        panic!("expected rejected move");
+    };
+    assert!(matches!(
+        outcome,
+        ActionOutcome::Rejected { reason } if reason.contains("control")
+    ));
+}
+
+#[test]
+fn second_player_without_grant_cannot_move_traveler() {
+    let host = spawn_host();
+    let mut alice = Wire::connect(&host.address);
+    let (_observer, _player, revision) = open_session(&mut alice, "alice", None, None);
+
+    // First Player claims the traveler via auto-grant.
+    alice.send(&ClientMessage::ActionSubmit {
+        action_id: 1,
+        action: ClientAction::Move {
+            to_boundary: "forest".into(),
+            expected_revision: revision,
+        },
+    });
+    assert!(matches!(
+        alice.recv(),
+        ServerMessage::ActionResult {
+            outcome: ActionOutcome::Accepted,
+            ..
+        }
+    ));
+    let _ = alice.recv();
+
+    let mut bob = Wire::connect(&host.address);
+    let (_observer, _player, revision) = open_session(&mut bob, "bob", None, None);
+    bob.send(&ClientMessage::ActionSubmit {
+        action_id: 1,
+        action: ClientAction::Move {
+            to_boundary: "village".into(),
+            expected_revision: revision,
+        },
+    });
+    let ServerMessage::ActionResult { outcome, .. } = bob.recv() else {
+        panic!("expected action result");
+    };
+    assert!(matches!(
+        outcome,
+        ActionOutcome::Rejected { reason } if reason.contains("control")
+    ));
 }

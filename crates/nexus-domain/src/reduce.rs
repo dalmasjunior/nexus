@@ -1,4 +1,4 @@
-//! Deterministic Reducers for Milestones 1–3.
+//! Deterministic Reducers for Milestones 1–8.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,11 +6,13 @@ use nexus_core::{NexusError, NexusResult, Revision, WorldId};
 use nexus_events::{DomainEvent, EventRecord};
 
 use crate::entity::{EntityKind, EntityRecord};
+use crate::player::{ControlGrant, PersonaRecord, PlayerRecord};
 use crate::schedule::{ScheduleKind, ScheduleRecord};
 use crate::state::WorldState;
 use crate::world::{BoundaryConnection, BoundaryRecord, WorldClock, WorldMetadata};
 
 /// Applies one accepted Event to World State.
+#[allow(clippy::too_many_lines)]
 pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> NexusResult<()> {
     match &event.payload {
         DomainEvent::WorldCreated {
@@ -76,6 +78,48 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
         DomainEvent::WorldTimeAdvanced { world_id, to } => {
             apply_world_time_advanced(state, event, *world_id, *to)
         }
+        DomainEvent::PlayerCreated {
+            world_id,
+            player_id,
+            account_id,
+            display_name,
+        } => apply_player_created(
+            state,
+            event,
+            *world_id,
+            *player_id,
+            *account_id,
+            display_name,
+        ),
+        DomainEvent::PersonaCreated {
+            world_id,
+            persona_id,
+            player_id,
+            name,
+        } => apply_persona_created(state, event, *world_id, *persona_id, *player_id, name),
+        DomainEvent::EntityControlGranted {
+            world_id,
+            player_id,
+            entity_id,
+        } => apply_control_granted(state, event, *world_id, *player_id, *entity_id),
+        DomainEvent::EntityControlRevoked {
+            world_id,
+            player_id,
+            entity_id,
+        } => apply_control_revoked(state, event, *world_id, *player_id, *entity_id),
+        DomainEvent::EntityControlTransferred {
+            world_id,
+            from_player_id,
+            to_player_id,
+            entity_id,
+        } => apply_control_transferred(
+            state,
+            event,
+            *world_id,
+            *from_player_id,
+            *to_player_id,
+            *entity_id,
+        ),
     }
 }
 
@@ -141,6 +185,9 @@ fn apply_world_created(
         connections,
         entities: BTreeMap::new(),
         schedules: BTreeMap::new(),
+        players: BTreeMap::new(),
+        personas: BTreeMap::new(),
+        controls: BTreeMap::new(),
     });
     Ok(())
 }
@@ -312,6 +359,122 @@ fn apply_world_time_advanced(
     }
     world.clock.time = to;
     world.revision = Revision::new(event.stream_revision);
+    Ok(())
+}
+
+fn apply_player_created(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    player_id: nexus_core::PlayerId,
+    account_id: nexus_core::AccountId,
+    display_name: &str,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if world.players.contains_key(&player_id) {
+        return Err(NexusError::Invariant("duplicate player identity"));
+    }
+    world.players.insert(
+        player_id,
+        PlayerRecord {
+            id: player_id,
+            account_id,
+            display_name: display_name.into(),
+        },
+    );
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_persona_created(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    persona_id: nexus_core::PersonaId,
+    player_id: nexus_core::PlayerId,
+    name: &str,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if !world.players.contains_key(&player_id) {
+        return Err(NexusError::Invariant("persona player missing"));
+    }
+    if world.personas.contains_key(&persona_id) {
+        return Err(NexusError::Invariant("duplicate persona identity"));
+    }
+    world.personas.insert(
+        persona_id,
+        PersonaRecord {
+            id: persona_id,
+            player_id,
+            name: name.into(),
+        },
+    );
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_control_granted(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    player_id: nexus_core::PlayerId,
+    entity_id: nexus_core::EntityId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if !world.players.contains_key(&player_id) {
+        return Err(NexusError::Invariant("control player missing"));
+    }
+    if !world.contains_entity(entity_id) {
+        return Err(NexusError::Invariant("control entity missing"));
+    }
+    world.controls.insert(
+        (player_id, entity_id),
+        ControlGrant::new(player_id, entity_id),
+    );
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_control_revoked(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    player_id: nexus_core::PlayerId,
+    entity_id: nexus_core::EntityId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    world
+        .controls
+        .remove(&(player_id, entity_id))
+        .ok_or(NexusError::Invariant("revoked control missing"))?;
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_control_transferred(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    from_player_id: nexus_core::PlayerId,
+    to_player_id: nexus_core::PlayerId,
+    entity_id: nexus_core::EntityId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if !world.players.contains_key(&to_player_id) {
+        return Err(NexusError::Invariant("transfer target player missing"));
+    }
+    if !world.contains_entity(entity_id) {
+        return Err(NexusError::Invariant("transfer entity missing"));
+    }
+    world
+        .controls
+        .remove(&(from_player_id, entity_id))
+        .ok_or(NexusError::Invariant("transfer source control missing"))?;
+    world.controls.insert(
+        (to_player_id, entity_id),
+        ControlGrant::new(to_player_id, entity_id),
+    );
+    touch(world, event);
     Ok(())
 }
 

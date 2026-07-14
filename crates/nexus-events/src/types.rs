@@ -1,7 +1,8 @@
-//! Authoritative Event payloads for Milestones 1–6.
+//! Authoritative Event payloads for Milestones 1–8.
 
 use nexus_core::{
-    ActionId, BoundaryId, EntityId, EventId, ScheduleId, StreamId, WorldId, WorldTime,
+    AccountId, ActionId, BoundaryId, EntityId, EventId, PersonaId, PlayerId, ScheduleId, StreamId,
+    WorldId, WorldTime,
 };
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,16 @@ pub const EVENT_SCHEDULE_VOIDED: &str = "schedule.voided";
 pub const EVENT_SCHEDULE_CANCELLED: &str = "schedule.cancelled";
 /// Stable type name for [`DomainEvent::WorldTimeAdvanced`].
 pub const EVENT_WORLD_TIME_ADVANCED: &str = "world.time_advanced";
+/// Stable type name for [`DomainEvent::PlayerCreated`].
+pub const EVENT_PLAYER_CREATED: &str = "player.created";
+/// Stable type name for [`DomainEvent::PersonaCreated`].
+pub const EVENT_PERSONA_CREATED: &str = "persona.created";
+/// Stable type name for [`DomainEvent::EntityControlGranted`].
+pub const EVENT_ENTITY_CONTROL_GRANTED: &str = "entity.control_granted";
+/// Stable type name for [`DomainEvent::EntityControlRevoked`].
+pub const EVENT_ENTITY_CONTROL_REVOKED: &str = "entity.control_revoked";
+/// Stable type name for [`DomainEvent::EntityControlTransferred`].
+pub const EVENT_ENTITY_CONTROL_TRANSFERRED: &str = "entity.control_transferred";
 
 /// Payload schema version for Event envelopes.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
@@ -120,6 +131,57 @@ pub enum DomainEvent {
         /// New World Time.
         to: WorldTime,
     },
+    /// An external Player was created for World participation.
+    PlayerCreated {
+        /// World identity.
+        world_id: WorldId,
+        /// Player identity.
+        player_id: PlayerId,
+        /// Opaque Account boundary.
+        account_id: AccountId,
+        /// Diagnostic display name.
+        display_name: String,
+    },
+    /// A Persona was created for a Player.
+    PersonaCreated {
+        /// World identity.
+        world_id: WorldId,
+        /// Persona identity.
+        persona_id: PersonaId,
+        /// Owning Player.
+        player_id: PlayerId,
+        /// Presentation name.
+        name: String,
+    },
+    /// A Player was granted control of an Entity.
+    EntityControlGranted {
+        /// World identity.
+        world_id: WorldId,
+        /// Player receiving control.
+        player_id: PlayerId,
+        /// Controlled Entity.
+        entity_id: EntityId,
+    },
+    /// A Player's control of an Entity was revoked.
+    EntityControlRevoked {
+        /// World identity.
+        world_id: WorldId,
+        /// Player losing control.
+        player_id: PlayerId,
+        /// Entity previously controlled.
+        entity_id: EntityId,
+    },
+    /// Control of an Entity transferred between Players.
+    EntityControlTransferred {
+        /// World identity.
+        world_id: WorldId,
+        /// Player previously holding control.
+        from_player_id: PlayerId,
+        /// Player receiving control.
+        to_player_id: PlayerId,
+        /// Controlled Entity.
+        entity_id: EntityId,
+    },
 }
 
 impl DomainEvent {
@@ -136,6 +198,11 @@ impl DomainEvent {
             Self::ScheduleVoided { .. } => EVENT_SCHEDULE_VOIDED,
             Self::ScheduleCancelled { .. } => EVENT_SCHEDULE_CANCELLED,
             Self::WorldTimeAdvanced { .. } => EVENT_WORLD_TIME_ADVANCED,
+            Self::PlayerCreated { .. } => EVENT_PLAYER_CREATED,
+            Self::PersonaCreated { .. } => EVENT_PERSONA_CREATED,
+            Self::EntityControlGranted { .. } => EVENT_ENTITY_CONTROL_GRANTED,
+            Self::EntityControlRevoked { .. } => EVENT_ENTITY_CONTROL_REVOKED,
+            Self::EntityControlTransferred { .. } => EVENT_ENTITY_CONTROL_TRANSFERRED,
         }
     }
 }

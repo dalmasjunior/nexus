@@ -69,6 +69,18 @@ id_newtype!(
     /// Identifies an Observer of World projections.
     ObserverId
 );
+id_newtype!(
+    /// Identifies an external Player (agency), never an Entity.
+    PlayerId
+);
+id_newtype!(
+    /// Identifies an Account at the platform integration boundary.
+    AccountId
+);
+id_newtype!(
+    /// Identifies a Persona associated with a Player.
+    PersonaId
+);
 
 /// Monotonic revision of authoritative World State.
 #[derive(

@@ -1,6 +1,6 @@
 //! Authoritative Nexus runtime orchestration.
 //!
-//! Milestones 1–6: EARST, durable Events/Snapshots, and schedule recovery.
+//! Milestones 1–8: EARST, durability, observers, and Player control grants.
 
 #![forbid(unsafe_code)]
 
@@ -41,12 +41,15 @@ pub fn rebuild(runtime: &Runtime) -> NexusResult<WorldState> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_core::{ActionId, BoundaryId, EntityId, Revision, WorldId, WorldTime};
+    use nexus_core::{
+        AccountId, ActionId, BoundaryId, EntityId, PlayerId, Revision, WorldId, WorldTime,
+    };
     use nexus_domain::{
         Action, CatchUpPolicy, EntityKind, SAPLING_MATURATION_DELAY, ScheduleStatus,
     };
     use nexus_events::{
-        EVENT_ENTITY_CREATED, EVENT_ENTITY_MOVED, EVENT_SAPLING_MATURED, EVENT_SAPLING_PLANTED,
+        EVENT_ENTITY_CONTROL_GRANTED, EVENT_ENTITY_CONTROL_REVOKED, EVENT_ENTITY_CREATED,
+        EVENT_ENTITY_MOVED, EVENT_PLAYER_CREATED, EVENT_SAPLING_MATURED, EVENT_SAPLING_PLANTED,
         EVENT_SCHEDULE_CANCELLED, EVENT_SCHEDULE_VOIDED, EVENT_WORLD_CREATED,
         EVENT_WORLD_TIME_ADVANCED,
     };
@@ -93,6 +96,7 @@ mod tests {
                 entity_id: EntityId::new(1),
                 to_boundary_id: BoundaryId::new(2),
                 expected_revision: revision,
+                initiated_by: None,
             })
             .expect("move");
         assert!(moved.is_accepted());
@@ -229,6 +233,7 @@ mod tests {
                 entity_id: EntityId::new(1),
                 to_boundary_id: BoundaryId::new(99),
                 expected_revision: revision,
+                initiated_by: None,
             })
             .expect("submit");
         assert!(matches!(
@@ -242,6 +247,7 @@ mod tests {
                 entity_id: EntityId::new(1),
                 to_boundary_id: BoundaryId::new(2),
                 expected_revision: Revision::new(0),
+                initiated_by: None,
             })
             .expect("submit");
         assert!(matches!(
@@ -264,6 +270,7 @@ mod tests {
                     entity_id: EntityId::new(1),
                     to_boundary_id: BoundaryId::new(2),
                     expected_revision: revision,
+                    initiated_by: None,
                 })
                 .expect("move");
         }
@@ -279,6 +286,7 @@ mod tests {
                 entity_id: EntityId::new(1),
                 to_boundary_id: BoundaryId::new(2),
                 expected_revision: Revision::new(0),
+                initiated_by: None,
             })
             .expect("duplicate");
         assert!(duplicate.is_duplicate());
@@ -322,6 +330,7 @@ mod tests {
                     entity_id: EntityId::new(1),
                     to_boundary_id: BoundaryId::new(2),
                     expected_revision: revision,
+                    initiated_by: None,
                 })
                 .expect("move");
             runtime.create_snapshot().expect("snapshot after move");
@@ -504,6 +513,7 @@ mod tests {
                     entity_id: EntityId::new(1),
                     to_boundary_id: BoundaryId::new(2),
                     expected_revision: revision,
+                    initiated_by: None,
                 })
                 .expect("move");
             second_snapshot_id = runtime.create_snapshot().expect("second snapshot");
@@ -531,6 +541,147 @@ mod tests {
             &runtime.rebuild().expect("rebuild"),
             runtime.state().expect("state")
         );
+    }
+
+    #[test]
+    fn player_control_grant_enables_and_revocation_blocks_move() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        assert!(
+            runtime
+                .submit(Action::CreatePlayer {
+                    action_id: ActionId::new(20),
+                    account_id: AccountId::new(1),
+                    display_name: "alice".into(),
+                })
+                .expect("player")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .submit(Action::GrantEntityControl {
+                    action_id: ActionId::new(21),
+                    player_id: PlayerId::new(1),
+                    entity_id: EntityId::new(1),
+                })
+                .expect("grant")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .state()
+                .expect("state")
+                .player_controls(PlayerId::new(1), EntityId::new(1))
+        );
+
+        let revision = runtime.state().expect("state").revision;
+        assert!(
+            runtime
+                .submit(Action::MoveEntity {
+                    action_id: ActionId::new(22),
+                    entity_id: EntityId::new(1),
+                    to_boundary_id: BoundaryId::new(2),
+                    expected_revision: revision,
+                    initiated_by: Some(PlayerId::new(1)),
+                })
+                .expect("move")
+                .is_accepted()
+        );
+
+        assert!(
+            runtime
+                .submit(Action::RevokeEntityControl {
+                    action_id: ActionId::new(23),
+                    player_id: PlayerId::new(1),
+                    entity_id: EntityId::new(1),
+                })
+                .expect("revoke")
+                .is_accepted()
+        );
+
+        let revision = runtime.state().expect("state").revision;
+        let rejected = runtime
+            .submit(Action::MoveEntity {
+                action_id: ActionId::new(24),
+                entity_id: EntityId::new(1),
+                to_boundary_id: BoundaryId::new(1),
+                expected_revision: revision,
+                initiated_by: Some(PlayerId::new(1)),
+            })
+            .expect("move without control");
+        assert!(matches!(
+            rejected,
+            ActionResult::Rejected { reason } if reason == "player does not control entity"
+        ));
+
+        // Entity remains after control revocation.
+        assert!(
+            runtime
+                .state()
+                .expect("state")
+                .contains_entity(EntityId::new(1))
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_PLAYER_CREATED)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_ENTITY_CONTROL_GRANTED)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_ENTITY_CONTROL_REVOKED)
+        );
+    }
+
+    #[test]
+    fn control_transfer_moves_authorization_between_players() {
+        let mut runtime = Runtime::bootstrap_playable("seed", "traveler").expect("boot");
+        for (action_id, account, name) in [
+            (ActionId::new(30), AccountId::new(1), "alice"),
+            (ActionId::new(31), AccountId::new(2), "bob"),
+        ] {
+            assert!(
+                runtime
+                    .submit(Action::CreatePlayer {
+                        action_id,
+                        account_id: account,
+                        display_name: name.into(),
+                    })
+                    .expect("player")
+                    .is_accepted()
+            );
+        }
+        assert!(
+            runtime
+                .submit(Action::GrantEntityControl {
+                    action_id: ActionId::new(32),
+                    player_id: PlayerId::new(1),
+                    entity_id: EntityId::new(1),
+                })
+                .expect("grant")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .submit(Action::TransferEntityControl {
+                    action_id: ActionId::new(33),
+                    from_player_id: PlayerId::new(1),
+                    to_player_id: PlayerId::new(2),
+                    entity_id: EntityId::new(1),
+                })
+                .expect("transfer")
+                .is_accepted()
+        );
+        let state = runtime.state().expect("state");
+        assert!(!state.player_controls(PlayerId::new(1), EntityId::new(1)));
+        assert!(state.player_controls(PlayerId::new(2), EntityId::new(1)));
     }
 
     #[test]

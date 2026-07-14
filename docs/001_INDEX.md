@@ -60,7 +60,8 @@ How?
 ├── AI
 ├── Clients and Observers
 ├── Security
-└── Testing
+├── Testing
+└── Creatures
 
 When?
 │
@@ -127,8 +128,11 @@ These documents explain how Nexus works.
 | 016 | Client and Observer Model |
 | 017 | Security Model |
 | 018 | Testing and Reality Verification Model |
+| 020 | Creature Model |
 
 This section describes implementation details and runtime behavior.
+
+`020_CREATURES.md` defines runtime-controlled Entities for Horizon III and later evolutionary stages. It complements the Player Model and AI Model without replacing either.
 
 ---
 

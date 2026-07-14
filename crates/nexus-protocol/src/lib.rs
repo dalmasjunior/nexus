@@ -43,6 +43,6 @@ mod tests {
         let encoded = encode_line(&submit).expect("encode submit");
         assert!(encoded.contains("action_submit"));
         assert_eq!(CRATE_NAME, "nexus-protocol");
-        assert_eq!(PROTOCOL_VERSION, 2);
+        assert_eq!(PROTOCOL_VERSION, 3);
     }
 }

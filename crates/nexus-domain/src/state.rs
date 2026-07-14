@@ -2,10 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nexus_core::{BoundaryId, EntityId, Revision, ScheduleId, WorldId};
+use nexus_core::{BoundaryId, EntityId, PersonaId, PlayerId, Revision, ScheduleId, WorldId};
 use serde::{Deserialize, Serialize};
 
 use crate::entity::EntityRecord;
+use crate::player::{ControlGrant, PersonaRecord, PlayerRecord};
 use crate::schedule::ScheduleRecord;
 use crate::world::{BoundaryConnection, BoundaryRecord, WorldClock, WorldMetadata};
 
@@ -26,6 +27,15 @@ pub struct WorldState {
     pub entities: BTreeMap<EntityId, EntityRecord>,
     /// Pending scheduled consequences (not future facts).
     pub schedules: BTreeMap<ScheduleId, ScheduleRecord>,
+    /// External Players associated with this World (not Entities).
+    #[serde(default)]
+    pub players: BTreeMap<PlayerId, PlayerRecord>,
+    /// Personas associated with Players.
+    #[serde(default)]
+    pub personas: BTreeMap<PersonaId, PersonaRecord>,
+    /// Active Entity control grants keyed by (player, entity).
+    #[serde(default)]
+    pub controls: BTreeMap<(PlayerId, EntityId), ControlGrant>,
 }
 
 impl WorldState {
@@ -64,6 +74,22 @@ impl WorldState {
             .values()
             .find(|entity| entity.kind == crate::entity::EntityKind::Traveler)
             .or_else(|| self.entities.values().next())
+    }
+
+    /// Returns true when `player_id` currently controls `entity_id`.
+    #[must_use]
+    pub fn player_controls(&self, player_id: PlayerId, entity_id: EntityId) -> bool {
+        self.controls.contains_key(&(player_id, entity_id))
+    }
+
+    /// Returns Entity identities currently controlled by a Player.
+    #[must_use]
+    pub fn entities_controlled_by(&self, player_id: PlayerId) -> Vec<EntityId> {
+        self.controls
+            .values()
+            .filter(|grant| grant.player_id == player_id)
+            .map(|grant| grant.entity_id)
+            .collect()
     }
 
     /// Formats a simple textual projection for diagnostics and terminal Clients.
@@ -115,6 +141,28 @@ impl WorldState {
                 lines.push(format!(
                     "  - {} due {} ({:?})",
                     schedule.id, schedule.due_at, schedule.kind
+                ));
+            }
+        }
+        lines.push("players:".into());
+        if self.players.is_empty() {
+            lines.push("  (none)".into());
+        } else {
+            for player in self.players.values() {
+                lines.push(format!(
+                    "  - {} ({}) account={}",
+                    player.display_name, player.id, player.account_id
+                ));
+            }
+        }
+        lines.push("controls:".into());
+        if self.controls.is_empty() {
+            lines.push("  (none)".into());
+        } else {
+            for grant in self.controls.values() {
+                lines.push(format!(
+                    "  - {} controls {}",
+                    grant.player_id, grant.entity_id
                 ));
             }
         }

@@ -1,12 +1,12 @@
-//! EARST Resolution for Milestones 1–6.
+//! EARST Resolution for Milestones 1–8.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nexus_core::{
-    ActionId, BoundaryId, EntityId, EventId, NexusError, NexusResult, ObserverId, Revision,
-    ScheduleId, SnapshotId, StreamId, WorldId, WorldTime,
+    AccountId, ActionId, BoundaryId, EntityId, EventId, NexusError, NexusResult, ObserverId,
+    PersonaId, PlayerId, Revision, ScheduleId, SnapshotId, StreamId, WorldId, WorldTime,
 };
 use nexus_domain::{
     Action, CatchUpPolicy, EntityKind, Lens, SAPLING_MATURATION_DELAY, ScheduleKind,
@@ -33,6 +33,8 @@ pub struct Runtime {
     next_schedule_id: u64,
     next_action_id: u64,
     next_snapshot_id: u64,
+    next_player_id: u64,
+    next_persona_id: u64,
     action_results: HashMap<ActionId, ActionResult>,
 }
 
@@ -51,6 +53,8 @@ impl Runtime {
             next_schedule_id: 1,
             next_action_id: 1,
             next_snapshot_id: 1,
+            next_player_id: 1,
+            next_persona_id: 1,
             action_results: HashMap::new(),
         }
     }
@@ -144,6 +148,8 @@ impl Runtime {
         let mut next_entity_id = 1;
         let mut next_schedule_id = 1;
         let mut next_action_id = 1;
+        let mut next_player_id = 1;
+        let mut next_persona_id = 1;
         let mut action_results = HashMap::new();
 
         for event in &events {
@@ -168,6 +174,12 @@ impl Runtime {
                         next_schedule_id = next_schedule_id.max(schedule_id.get() + 1);
                     }
                 }
+                DomainEvent::PlayerCreated { player_id, .. } => {
+                    next_player_id = next_player_id.max(player_id.get() + 1);
+                }
+                DomainEvent::PersonaCreated { persona_id, .. } => {
+                    next_persona_id = next_persona_id.max(persona_id.get() + 1);
+                }
                 _ => {}
             }
             if let Ok(Some(outcome)) = journal.resolve_action_outcome(event.action_id) {
@@ -186,6 +198,8 @@ impl Runtime {
             next_schedule_id,
             next_action_id,
             next_snapshot_id,
+            next_player_id,
+            next_persona_id,
             action_results,
         };
         runtime.recover_after_downtime(catch_up)?;
@@ -426,7 +440,14 @@ impl Runtime {
                 entity_id,
                 to_boundary_id,
                 expected_revision,
-            } => self.resolve_move_entity(action_id, entity_id, to_boundary_id, expected_revision),
+                initiated_by,
+            } => self.resolve_move_entity(
+                action_id,
+                entity_id,
+                to_boundary_id,
+                expected_revision,
+                initiated_by,
+            ),
             Action::PlantSapling { action_id, name } => self.resolve_plant_sapling(action_id, name),
             Action::CutSapling {
                 action_id,
@@ -439,6 +460,37 @@ impl Runtime {
                 action_id,
                 schedule_id,
             } => self.resolve_cancel_schedule(action_id, schedule_id),
+            Action::CreatePlayer {
+                action_id,
+                account_id,
+                display_name,
+            } => self.resolve_create_player(action_id, account_id, display_name),
+            Action::CreatePersona {
+                action_id,
+                player_id,
+                name,
+            } => self.resolve_create_persona(action_id, player_id, name),
+            Action::GrantEntityControl {
+                action_id,
+                player_id,
+                entity_id,
+            } => self.resolve_grant_entity_control(action_id, player_id, entity_id),
+            Action::RevokeEntityControl {
+                action_id,
+                player_id,
+                entity_id,
+            } => self.resolve_revoke_entity_control(action_id, player_id, entity_id),
+            Action::TransferEntityControl {
+                action_id,
+                from_player_id,
+                to_player_id,
+                entity_id,
+            } => self.resolve_transfer_entity_control(
+                action_id,
+                from_player_id,
+                to_player_id,
+                entity_id,
+            ),
         }
     }
 
@@ -501,12 +553,21 @@ impl Runtime {
         entity_id: EntityId,
         to_boundary_id: BoundaryId,
         expected_revision: Revision,
+        initiated_by: Option<PlayerId>,
     ) -> NexusResult<ActionResult> {
         let Some(world) = self.state.as_ref() else {
             return self.reject(action_id, "world does not exist");
         };
         if world.revision != expected_revision {
             return self.reject(action_id, "stale revision");
+        }
+        if let Some(player_id) = initiated_by {
+            if !world.players.contains_key(&player_id) {
+                return self.reject(action_id, "player does not exist");
+            }
+            if !world.player_controls(player_id, entity_id) {
+                return self.reject(action_id, "player does not control entity");
+            }
         }
         let Some(entity) = world.entities.get(&entity_id) else {
             return self.reject(action_id, "entity does not exist");
@@ -531,6 +592,140 @@ impl Runtime {
             entity_id,
             from_boundary_id,
             to_boundary_id,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_create_player(
+        &mut self,
+        action_id: ActionId,
+        account_id: AccountId,
+        display_name: String,
+    ) -> NexusResult<ActionResult> {
+        if display_name.trim().is_empty() {
+            return self.reject(action_id, "player display name must not be empty");
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        let world_id = world.world_id();
+        let player_id = PlayerId::new(self.allocate_player_id());
+        let payload = DomainEvent::PlayerCreated {
+            world_id,
+            player_id,
+            account_id,
+            display_name,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_create_persona(
+        &mut self,
+        action_id: ActionId,
+        player_id: PlayerId,
+        name: String,
+    ) -> NexusResult<ActionResult> {
+        if name.trim().is_empty() {
+            return self.reject(action_id, "persona name must not be empty");
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        if !world.players.contains_key(&player_id) {
+            return self.reject(action_id, "player does not exist");
+        }
+        let world_id = world.world_id();
+        let persona_id = PersonaId::new(self.allocate_persona_id());
+        let payload = DomainEvent::PersonaCreated {
+            world_id,
+            persona_id,
+            player_id,
+            name,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_grant_entity_control(
+        &mut self,
+        action_id: ActionId,
+        player_id: PlayerId,
+        entity_id: EntityId,
+    ) -> NexusResult<ActionResult> {
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        if !world.players.contains_key(&player_id) {
+            return self.reject(action_id, "player does not exist");
+        }
+        if !world.contains_entity(entity_id) {
+            return self.reject(action_id, "entity does not exist");
+        }
+        if world.player_controls(player_id, entity_id) {
+            return self.reject(action_id, "control already granted");
+        }
+        let world_id = world.world_id();
+        let payload = DomainEvent::EntityControlGranted {
+            world_id,
+            player_id,
+            entity_id,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_revoke_entity_control(
+        &mut self,
+        action_id: ActionId,
+        player_id: PlayerId,
+        entity_id: EntityId,
+    ) -> NexusResult<ActionResult> {
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        if !world.player_controls(player_id, entity_id) {
+            return self.reject(action_id, "control grant does not exist");
+        }
+        let world_id = world.world_id();
+        let payload = DomainEvent::EntityControlRevoked {
+            world_id,
+            player_id,
+            entity_id,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_transfer_entity_control(
+        &mut self,
+        action_id: ActionId,
+        from_player_id: PlayerId,
+        to_player_id: PlayerId,
+        entity_id: EntityId,
+    ) -> NexusResult<ActionResult> {
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        if from_player_id == to_player_id {
+            return self.reject(action_id, "transfer requires distinct players");
+        }
+        if !world.player_controls(from_player_id, entity_id) {
+            return self.reject(action_id, "source player does not control entity");
+        }
+        if !world.players.contains_key(&to_player_id) {
+            return self.reject(action_id, "target player does not exist");
+        }
+        if world.player_controls(to_player_id, entity_id) {
+            return self.reject(action_id, "target player already controls entity");
+        }
+        let world_id = world.world_id();
+        let payload = DomainEvent::EntityControlTransferred {
+            world_id,
+            from_player_id,
+            to_player_id,
+            entity_id,
         };
         let accepted = self.commit(action_id, world_id, payload)?;
         Ok(ActionResult::Accepted(accepted))
@@ -876,6 +1071,18 @@ impl Runtime {
     fn allocate_entity_id(&mut self) -> u64 {
         let value = self.next_entity_id;
         self.next_entity_id += 1;
+        value
+    }
+
+    fn allocate_player_id(&mut self) -> u64 {
+        let value = self.next_player_id;
+        self.next_player_id += 1;
+        value
+    }
+
+    fn allocate_persona_id(&mut self) -> u64 {
+        let value = self.next_persona_id;
+        self.next_persona_id += 1;
         value
     }
 

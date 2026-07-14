@@ -48,6 +48,7 @@ fn movement_replay_preserves_location() {
             entity_id: EntityId::new(1),
             to_boundary_id: BoundaryId::new(2),
             expected_revision: revision,
+            initiated_by: None,
         })
         .expect("move");
 
@@ -70,6 +71,7 @@ fn nonexistent_entity_movement_is_rejected() {
             entity_id: EntityId::new(99),
             to_boundary_id: BoundaryId::new(2),
             expected_revision: revision,
+            initiated_by: None,
         })
         .expect("submit");
     assert!(rejected.is_rejected());

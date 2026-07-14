@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use nexus_core::{ObserverId, Revision};
-use nexus_domain::{Action, CatchUpPolicy, Lens};
+use nexus_core::{AccountId, EntityId, ObserverId, PlayerId, Revision};
+use nexus_domain::{Action, CatchUpPolicy, EntityKind, Lens};
 use nexus_protocol::{
     ActionOutcome, ClientAction, ClientMessage, PROTOCOL_NAME, PROTOCOL_VERSION, QueryResultBody,
     ServerMessage, decode_line, encode_line,
@@ -60,6 +60,7 @@ struct WorldHost {
 struct SessionContext {
     open: bool,
     observer_id: Option<ObserverId>,
+    player_id: Option<PlayerId>,
     subscription_cursor: Option<u64>,
 }
 
@@ -110,6 +111,7 @@ fn handle_client(
     let mut session = SessionContext {
         open: false,
         observer_id: None,
+        player_id: None,
         subscription_cursor: None,
     };
 
@@ -171,16 +173,26 @@ fn dispatch(
         ClientMessage::SessionOpen {
             client_name,
             observer_id,
+            player_id,
         } => {
             let observer = open_observer(host, &client_name, observer_id)?;
+            let player = open_player(host, &client_name, player_id)?;
             session.open = true;
             session.observer_id = Some(observer);
-            info!(%session_id, %client_name, observer_id = observer.get(), "session opened");
+            session.player_id = Some(player);
+            info!(
+                %session_id,
+                %client_name,
+                observer_id = observer.get(),
+                player_id = player.get(),
+                "session opened"
+            );
             send(
                 writer,
                 &ServerMessage::SessionOpened {
                     session_id,
                     observer_id: observer.get(),
+                    player_id: player.get(),
                 },
             )?;
             send_projection_snapshot(writer, host, observer)?;
@@ -240,11 +252,22 @@ fn dispatch(
                 return Ok(false);
             }
             let observer = session.observer_id.expect("open session has observer");
+            let player = session.player_id.expect("open session has player");
             let outcome = match action {
                 ClientAction::Move {
                     to_boundary,
                     expected_revision,
-                } => submit_move(host, observer, action_id, &to_boundary, expected_revision),
+                } => submit_move(
+                    host,
+                    observer,
+                    player,
+                    action_id,
+                    &to_boundary,
+                    expected_revision,
+                ),
+                ClientAction::RevokeControl => {
+                    submit_revoke_control(host, observer, player, action_id)
+                }
             };
             send(
                 writer,
@@ -328,6 +351,92 @@ fn open_observer(
         .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
+fn open_player(
+    host: &Mutex<WorldHost>,
+    client_name: &str,
+    resume: Option<u64>,
+) -> std::io::Result<PlayerId> {
+    let mut host = host.lock().expect("host lock");
+    if let Some(raw) = resume {
+        let player_id = PlayerId::new(raw);
+        let Some(state) = host.runtime.state() else {
+            return Err(std::io::Error::other("world missing"));
+        };
+        if state.players.contains_key(&player_id) {
+            return Ok(player_id);
+        }
+        return Err(std::io::Error::other("unknown player_id"));
+    }
+
+    let known_players: std::collections::BTreeSet<PlayerId> = host
+        .runtime
+        .state()
+        .map(|state| state.players.keys().copied().collect())
+        .unwrap_or_default();
+
+    let action_id = host.runtime.next_action_id();
+    let account_id = AccountId::new(action_id.get());
+    match host.runtime.submit(Action::CreatePlayer {
+        action_id,
+        account_id,
+        display_name: client_name.into(),
+    }) {
+        Ok(ActionResult::Accepted(_) | ActionResult::Duplicate(_)) => {}
+        Ok(ActionResult::Rejected { reason }) => {
+            return Err(std::io::Error::other(reason));
+        }
+        Err(error) => return Err(std::io::Error::other(error.to_string())),
+    }
+
+    let player_id = host
+        .runtime
+        .state()
+        .and_then(|state| {
+            state
+                .players
+                .keys()
+                .copied()
+                .find(|player_id| !known_players.contains(player_id))
+        })
+        .ok_or_else(|| std::io::Error::other("player creation produced no identity"))?;
+
+    maybe_grant_primary_traveler(&mut host, player_id)?;
+    Ok(player_id)
+}
+
+/// Grants the primary traveler to a newly created Player when nobody controls it yet.
+fn maybe_grant_primary_traveler(host: &mut WorldHost, player_id: PlayerId) -> std::io::Result<()> {
+    let Some(state) = host.runtime.state() else {
+        return Ok(());
+    };
+    let Some(traveler) = state
+        .entities
+        .values()
+        .find(|entity| entity.kind == EntityKind::Traveler)
+    else {
+        return Ok(());
+    };
+    let traveler_id = traveler.id;
+    let already_controlled = state
+        .controls
+        .values()
+        .any(|grant| grant.entity_id == traveler_id);
+    if already_controlled {
+        return Ok(());
+    }
+
+    let action_id = host.runtime.next_action_id();
+    match host.runtime.submit(Action::GrantEntityControl {
+        action_id,
+        player_id,
+        entity_id: traveler_id,
+    }) {
+        Ok(ActionResult::Accepted(_) | ActionResult::Duplicate(_)) => Ok(()),
+        Ok(ActionResult::Rejected { reason }) => Err(std::io::Error::other(reason)),
+        Err(error) => Err(std::io::Error::other(error.to_string())),
+    }
+}
+
 fn require_session(writer: &mut TcpStream, session: &SessionContext) -> std::io::Result<bool> {
     if session.open {
         return Ok(true);
@@ -341,9 +450,14 @@ fn require_session(writer: &mut TcpStream, session: &SessionContext) -> std::io:
     Ok(false)
 }
 
+fn controlled_entity(state: &nexus_domain::WorldState, player_id: PlayerId) -> Option<EntityId> {
+    state.entities_controlled_by(player_id).into_iter().next()
+}
+
 fn submit_move(
     host: &Mutex<WorldHost>,
     observer_id: ObserverId,
+    player_id: PlayerId,
     client_action_id: u64,
     to_boundary: &str,
     expected_revision: u64,
@@ -362,9 +476,9 @@ fn submit_move(
                 reason: "world does not exist".into(),
             };
         };
-        let Some(entity) = state.primary_entity() else {
+        let Some(entity_id) = controlled_entity(state, player_id) else {
             return ActionOutcome::Rejected {
-                reason: "no controllable entity".into(),
+                reason: "player does not control entity".into(),
             };
         };
         let Some(boundary) = state.boundary_by_name(to_boundary) else {
@@ -372,7 +486,7 @@ fn submit_move(
                 reason: "destination boundary does not exist".into(),
             };
         };
-        (entity.id, boundary.id)
+        (entity_id, boundary.id)
     };
 
     let action = Action::MoveEntity {
@@ -380,16 +494,64 @@ fn submit_move(
         entity_id,
         to_boundary_id,
         expected_revision: Revision::new(expected_revision),
+        initiated_by: Some(player_id),
     };
 
-    let outcome = match host.runtime.submit(action) {
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_revoke_control(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(entity_id) = state.entities_controlled_by(player_id).into_iter().next() else {
+        return ActionOutcome::Rejected {
+            reason: "control grant does not exist".into(),
+        };
+    };
+
+    let action = Action::RevokeEntityControl {
+        action_id: host.runtime.next_action_id(),
+        player_id,
+        entity_id,
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_action(host: &mut WorldHost, action: Action) -> ActionOutcome {
+    match host.runtime.submit(action) {
         Ok(ActionResult::Accepted(_)) => ActionOutcome::Accepted,
         Ok(ActionResult::Duplicate(_)) => ActionOutcome::Duplicate,
         Ok(ActionResult::Rejected { reason }) => ActionOutcome::Rejected { reason },
         Err(error) => ActionOutcome::Rejected {
             reason: error.to_string(),
         },
-    };
+    }
+}
+
+fn remember_outcome(
+    host: &mut WorldHost,
+    observer_id: ObserverId,
+    client_action_id: u64,
+    outcome: ActionOutcome,
+) -> ActionOutcome {
     let _ = host.runtime.remember_observer_action(
         observer_id,
         client_action_id,

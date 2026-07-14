@@ -13,7 +13,7 @@ Living World (`apps/living-world`) é o processo host. `nexus-cli` é um Client 
 - Rust (edition 2024)
 - Cargo workspace
 - `tracing` / `thiserror` / `serde_json`
-- Protocolo `nexus-wire` v2 (TCP, JSON por linha; observer/Lens/subscription)
+- Protocolo `nexus-wire` v3 (TCP, JSON por linha; Observer/Lens/subscription; Player bind)
 - Documentação em `docs/`
 - EARST canônico em `docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md`
 
@@ -105,6 +105,8 @@ Nenhuma no slice atual.
 - Client nunca muta State diretamente
 - Projeções autorizadas via Lens (Observer), não Reality crua
 - Observer identity sobrevive reconnect; Action outcomes são resolvíveis
+- Player ≠ Entity; Move de Client exige control grant (`initiated_by`)
+- Session close não apaga Entity nem revoga control automaticamente
 - Sem dependências gráficas no runtime
 
 ## Padrões de código

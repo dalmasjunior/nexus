@@ -1,4 +1,4 @@
-//! Observer-oriented protocol messages (Milestone 7).
+//! Observer-oriented protocol messages (Milestones 7–8).
 //!
 //! Wire transport remains newline-delimited JSON (`nexus-wire`). Message names
 //! follow the roadmap observer protocol surface.
@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 pub const PROTOCOL_NAME: &str = "nexus-wire";
 
 /// Protocol version spoken by this crate.
-pub const PROTOCOL_VERSION: u32 = 2;
+///
+/// Version 3 adds Player identity binding on Session open/ack (Milestone 8).
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Messages sent by Clients to the runtime.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +29,9 @@ pub enum ClientMessage {
         /// Optional Observer identity to resume across reconnect.
         #[serde(default)]
         observer_id: Option<u64>,
+        /// Optional Player identity to resume across reconnect.
+        #[serde(default)]
+        player_id: Option<u64>,
     },
     /// `query.execute`
     QueryExecute {
@@ -66,13 +71,15 @@ pub enum ClientMessage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClientAction {
-    /// Move the embodied Entity by Boundary name.
+    /// Move a controlled Entity by Boundary name.
     Move {
         /// Destination Boundary name.
         to_boundary: String,
         /// Expected projection/state revision.
         expected_revision: u64,
     },
+    /// Revoke this Session Player's control of their controlled Entity.
+    RevokeControl,
 }
 
 /// Messages sent by the runtime to Clients.
@@ -92,6 +99,8 @@ pub enum ServerMessage {
         session_id: u64,
         /// Stable Observer identity (survives reconnect).
         observer_id: u64,
+        /// Stable Player identity (survives reconnect; not an Entity).
+        player_id: u64,
     },
     /// `subscription.create` acknowledgement.
     SubscriptionCreated {

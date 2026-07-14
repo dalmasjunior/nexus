@@ -16,6 +16,7 @@ pub struct ClientSession {
     next_query_id: u64,
     next_subscription_id: u64,
     observer_id: Option<u64>,
+    player_id: Option<u64>,
     last_revision: u64,
     last_projection: Option<String>,
 }
@@ -32,6 +33,7 @@ impl ClientSession {
             next_query_id: 1,
             next_subscription_id: 1,
             observer_id: None,
+            player_id: None,
             last_revision: 0,
             last_projection: None,
         })
@@ -39,14 +41,15 @@ impl ClientSession {
 
     /// Performs Hello + SessionOpen and stores the initial projection.
     pub fn handshake(&mut self, client_name: &str) -> std::io::Result<()> {
-        self.handshake_resume(client_name, None)
+        self.handshake_resume(client_name, None, None)
     }
 
-    /// Handshake that may resume a durable Observer identity.
+    /// Handshake that may resume durable Observer and Player identities.
     pub fn handshake_resume(
         &mut self,
         client_name: &str,
         observer_id: Option<u64>,
+        player_id: Option<u64>,
     ) -> std::io::Result<()> {
         self.send(&ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
@@ -66,13 +69,16 @@ impl ClientSession {
         self.send(&ClientMessage::SessionOpen {
             client_name: client_name.into(),
             observer_id,
+            player_id,
         })?;
         match self.recv()? {
             ServerMessage::SessionOpened {
-                observer_id: assigned,
+                observer_id: assigned_observer,
+                player_id: assigned_player,
                 ..
             } => {
-                self.observer_id = Some(assigned);
+                self.observer_id = Some(assigned_observer);
+                self.player_id = Some(assigned_player);
             }
             ServerMessage::Error { message } => {
                 return Err(std::io::Error::other(message));
@@ -92,6 +98,12 @@ impl ClientSession {
     #[must_use]
     pub const fn observer_id(&self) -> Option<u64> {
         self.observer_id
+    }
+
+    /// Returns the durable Player identity for this Session.
+    #[must_use]
+    pub const fn player_id(&self) -> Option<u64> {
+        self.player_id
     }
 
     /// Returns the latest projection text.

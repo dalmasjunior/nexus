@@ -63,8 +63,9 @@ fn handle_command(session: &mut ClientSession, command: &str) -> CommandOutcome 
             match session.subscribe(Some(session.last_revision())) {
                 Ok(cursor) => {
                     println!(
-                        "subscribed (observer {:?}, cursor {cursor})",
-                        session.observer_id()
+                        "subscribed (observer {:?}, player {:?}, cursor {cursor})",
+                        session.observer_id(),
+                        session.player_id()
                     );
                     if let Some(text) = session.last_projection() {
                         println!("{text}");
