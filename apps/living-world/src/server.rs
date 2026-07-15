@@ -32,7 +32,7 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     )
     .map_err(|error| std::io::Error::other(error.to_string()))?;
     runtime
-        .ensure_harvestable_tree()
+        .ensure_harvestable_trees(Runtime::forest_tree_target())
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     runtime
         .ensure_builders_guild_policy()
@@ -1222,7 +1222,7 @@ fn projection_text(
         .runtime
         .state()
         .ok_or_else(|| std::io::Error::other("world missing"))?;
-    let mut text = state.project_for_lens(&observer.lens);
+    let mut text = state.project_for_lens_with_presence(&observer.lens, &host.active_players);
     if let Some(body) = state.primary_entity() {
         if let Some(projection) = host.runtime.project_reputation("builders_guild", body.id) {
             let _ = write!(

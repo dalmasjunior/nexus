@@ -3,7 +3,7 @@
 //! A schedule is not a future fact. It is a pending reevaluation intention
 //! reconstructed from history and executed through Resolution when due.
 
-use nexus_core::{EntityId, ScheduleId, WorldId, WorldTime};
+use nexus_core::{BoundaryId, EntityId, ScheduleId, WorldId, WorldTime};
 use serde::{Deserialize, Serialize};
 
 /// Kind of scheduled reevaluation.
@@ -37,6 +37,17 @@ pub enum ScheduleKind {
         harvester_id: EntityId,
         /// Reserved WoodBatch identity produced only on completion.
         wood_batch_id: EntityId,
+    },
+    /// Reevaluate whether a harvested Tree site should receive a replacement Sapling.
+    RegrowForest {
+        /// Boundary where the Sapling will be planted.
+        boundary_id: BoundaryId,
+        /// Reserved Sapling identity produced on due evaluation.
+        sapling_id: EntityId,
+        /// Reserved maturation schedule identity for the new Sapling.
+        maturation_schedule_id: ScheduleId,
+        /// Display name for the replacement Sapling.
+        name: String,
     },
     /// Reevaluate whether a Debt has defaulted.
     DebtDue {

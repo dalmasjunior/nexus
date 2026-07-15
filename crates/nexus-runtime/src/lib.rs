@@ -45,8 +45,9 @@ mod tests {
         AccountId, ActionId, BoundaryId, EntityId, PlayerId, Revision, WorldId, WorldTime,
     };
     use nexus_domain::{
-        Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, HARVEST_DELAY, RECIPE_SHELTER_V1,
-        ReputationStance, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY, ScheduleStatus,
+        Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, FOREST_REGROWTH_DELAY, HARVEST_DELAY,
+        RECIPE_SHELTER_V1, ReputationStance, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY,
+        ScheduleKind, ScheduleStatus,
     };
     use nexus_events::{
         EVENT_CRAFTING_PROCESS_CANCELLED, EVENT_CRAFTING_PROCESS_COMPLETED,
@@ -657,6 +658,122 @@ mod tests {
                 .expect("mature")
                 .is_accepted()
         );
+    }
+
+    #[test]
+    fn forest_regrows_sapling_after_harvest_delay() {
+        let mut runtime = Runtime::bootstrap_playable("regen", "traveler").expect("boot");
+        mature_bootstrap_tree(&mut runtime);
+        let tree_id = runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .find(|entity| entity.kind == EntityKind::Tree)
+            .expect("tree")
+            .id;
+        let revision = runtime.state().expect("state").revision;
+        let move_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::MoveEntity {
+                    action_id: move_id,
+                    entity_id: EntityId::new(1),
+                    to_boundary_id: BoundaryId::new(2),
+                    expected_revision: revision,
+                    initiated_by: None,
+                })
+                .expect("move")
+                .is_accepted()
+        );
+        let harvest_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::HarvestTree {
+                    action_id: harvest_id,
+                    tree_id,
+                    harvester_id: EntityId::new(1),
+                    initiated_by: None,
+                })
+                .expect("harvest")
+                .is_accepted()
+        );
+        let now = runtime.state().expect("state").clock.time.get();
+        let finish_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: finish_id,
+                    target: WorldTime::new(now + HARVEST_DELAY),
+                })
+                .expect("finish harvest")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .state()
+                .expect("state")
+                .schedules
+                .values()
+                .any(|schedule| matches!(schedule.kind, ScheduleKind::RegrowForest { .. })),
+            "harvest should schedule forest regrowth"
+        );
+        let now = runtime.state().expect("state").clock.time.get();
+        let regrow_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: regrow_id,
+                    target: WorldTime::new(now + FOREST_REGROWTH_DELAY),
+                })
+                .expect("regrow")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .state()
+                .expect("state")
+                .entities
+                .values()
+                .any(|entity| entity.kind == EntityKind::Sapling),
+            "regrowth should plant a sapling"
+        );
+        let now = runtime.state().expect("state").clock.time.get();
+        let mature_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: mature_id,
+                    target: WorldTime::new(now + SAPLING_MATURATION_DELAY),
+                })
+                .expect("mature regrowth")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .state()
+                .expect("state")
+                .entities
+                .values()
+                .any(|entity| entity.kind == EntityKind::Tree),
+            "regrown sapling should mature into a tree"
+        );
+    }
+
+    #[test]
+    fn ensure_harvestable_trees_seeds_minimum_count() {
+        let mut runtime = Runtime::bootstrap_playable("grove", "traveler").expect("boot");
+        runtime
+            .ensure_harvestable_trees(2)
+            .expect("ensure two trees");
+        let trees = runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .filter(|entity| entity.kind == EntityKind::Tree)
+            .count();
+        assert!(trees >= 2, "expected at least 2 trees, got {trees}");
     }
 
     fn harvest_and_learn(runtime: &mut Runtime) -> EntityId {

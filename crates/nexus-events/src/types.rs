@@ -14,6 +14,8 @@ pub const EVENT_ENTITY_CREATED: &str = "entity.created";
 pub const EVENT_ENTITY_MOVED: &str = "entity.moved";
 /// Stable type name for [`DomainEvent::SaplingPlanted`].
 pub const EVENT_SAPLING_PLANTED: &str = "sapling.planted";
+/// Stable type name for [`DomainEvent::ForestRegrowthScheduled`].
+pub const EVENT_FOREST_REGROWTH_SCHEDULED: &str = "forest.regrowth_scheduled";
 /// Stable type name for [`DomainEvent::SaplingCut`].
 pub const EVENT_SAPLING_CUT: &str = "sapling.cut";
 /// Stable type name for [`DomainEvent::SaplingMatured`].
@@ -127,6 +129,26 @@ pub enum DomainEvent {
         schedule_id: ScheduleId,
         /// Due World Time for reevaluation.
         matures_at: WorldTime,
+        /// When set, completes a prior schedule (for example forest regrowth).
+        #[serde(default)]
+        completes_schedule_id: Option<ScheduleId>,
+    },
+    /// A harvested Tree site will receive a replacement Sapling after a delay.
+    ForestRegrowthScheduled {
+        /// World identity.
+        world_id: WorldId,
+        /// Regrowth schedule identity.
+        schedule_id: ScheduleId,
+        /// Boundary where the Sapling will appear.
+        boundary_id: BoundaryId,
+        /// Reserved Sapling identity.
+        sapling_id: EntityId,
+        /// Reserved maturation schedule for the Sapling.
+        maturation_schedule_id: ScheduleId,
+        /// Sapling display name.
+        name: String,
+        /// World Time when regrowth is due.
+        due_at: WorldTime,
     },
     /// A sapling was cut before maturation.
     SaplingCut {
@@ -516,6 +538,7 @@ impl DomainEvent {
             Self::EntityCreated { .. } => EVENT_ENTITY_CREATED,
             Self::EntityMoved { .. } => EVENT_ENTITY_MOVED,
             Self::SaplingPlanted { .. } => EVENT_SAPLING_PLANTED,
+            Self::ForestRegrowthScheduled { .. } => EVENT_FOREST_REGROWTH_SCHEDULED,
             Self::SaplingCut { .. } => EVENT_SAPLING_CUT,
             Self::SaplingMatured { .. } => EVENT_SAPLING_MATURED,
             Self::ScheduleVoided { .. } => EVENT_SCHEDULE_VOIDED,

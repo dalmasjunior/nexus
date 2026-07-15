@@ -60,7 +60,7 @@ Terminal 3 opcional (segundo Client = `trader`, para teach/market):
 cargo run -p nexus-cli
 ```
 
-No boot o host garante Tree colhível, política Builders Guild e Entity `trader`.
+No boot o host garante pelo menos 2 Trees colhíveis (`FOREST_TREE_TARGET`), política Builders Guild e Entity `trader`.
 
 Variável `NEXUS_BIND` controla o endereço do host (padrão `127.0.0.1:7420`).
 
@@ -116,7 +116,8 @@ Nenhuma no slice atual.
 - Projeções autorizadas via Lens (Observer), não Reality crua
 - Observer identity sobrevive reconnect; Action outcomes são resolvíveis
 - Player ≠ Entity; Move de Client exige control grant (`initiated_by`)
-- Session close não apaga Entity nem revoga control automaticamente
+- Session close não apaga Entity nem revoga control automaticamente; Lens marca Travelers de Players offline
+- Após `TreeHarvested`, floresta agenda regrowth (`FOREST_REGROWTH_DELAY` ticks) → Sapling → maturação
 - Crafting M9: Tree → WoodBatch → timed Process → Shelter; cancel não restaura material
 - Skills M10: qualidade de Shelter deriva de prática (contagem de completes); Teach/Observe concedem Knowledge sem mastery
 - Reputation M11: Builders Guild projeta stance a partir de Events (Unknown ≠ neutro); notas privadas fora da Lens pública

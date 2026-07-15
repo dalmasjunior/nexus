@@ -50,6 +50,7 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             boundary_id,
             schedule_id,
             matures_at,
+            completes_schedule_id,
         } => apply_sapling_planted(
             state,
             event,
@@ -59,6 +60,26 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             *boundary_id,
             *schedule_id,
             *matures_at,
+            *completes_schedule_id,
+        ),
+        DomainEvent::ForestRegrowthScheduled {
+            world_id,
+            schedule_id,
+            boundary_id,
+            sapling_id,
+            maturation_schedule_id,
+            name,
+            due_at,
+        } => apply_forest_regrowth_scheduled(
+            state,
+            event,
+            *world_id,
+            *schedule_id,
+            *boundary_id,
+            *sapling_id,
+            *maturation_schedule_id,
+            name,
+            *due_at,
         ),
         DomainEvent::SaplingCut {
             world_id,
@@ -492,6 +513,7 @@ fn apply_sapling_planted(
     boundary_id: nexus_core::BoundaryId,
     schedule_id: nexus_core::ScheduleId,
     matures_at: nexus_core::WorldTime,
+    completes_schedule_id: Option<nexus_core::ScheduleId>,
 ) -> NexusResult<()> {
     let world = require_world(state, world_id)?;
     if world.contains_entity(entity_id) {
@@ -499,6 +521,9 @@ fn apply_sapling_planted(
     }
     if world.schedules.contains_key(&schedule_id) {
         return Err(NexusError::Invariant("duplicate schedule identity"));
+    }
+    if let Some(completed) = completes_schedule_id {
+        world.schedules.remove(&completed);
     }
     world.entities.insert(
         entity_id,
@@ -511,6 +536,42 @@ fn apply_sapling_planted(
             due_at: matures_at,
             kind: ScheduleKind::MatureSapling {
                 sapling_id: entity_id,
+            },
+        },
+    );
+    touch(world, event);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_forest_regrowth_scheduled(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    schedule_id: nexus_core::ScheduleId,
+    boundary_id: nexus_core::BoundaryId,
+    sapling_id: nexus_core::EntityId,
+    maturation_schedule_id: nexus_core::ScheduleId,
+    name: &str,
+    due_at: nexus_core::WorldTime,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if world.schedules.contains_key(&schedule_id) {
+        return Err(NexusError::Invariant("duplicate regrowth schedule identity"));
+    }
+    if world.contains_entity(sapling_id) {
+        return Err(NexusError::Invariant("reserved sapling identity already exists"));
+    }
+    world.schedules.insert(
+        schedule_id,
+        ScheduleRecord {
+            id: schedule_id,
+            due_at,
+            kind: ScheduleKind::RegrowForest {
+                boundary_id,
+                sapling_id,
+                maturation_schedule_id,
+                name: name.into(),
             },
         },
     );

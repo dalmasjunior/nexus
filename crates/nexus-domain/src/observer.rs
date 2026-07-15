@@ -3,9 +3,12 @@
 //! Observers perceive Reality through a Lens. They never receive raw mutation APIs
 //! or unfiltered internal State by default.
 
+use std::collections::HashSet;
+
+use nexus_core::PlayerId;
 use serde::{Deserialize, Serialize};
 
-use crate::action::{HARVEST_DELAY, SHELTER_BUILD_DELAY};
+use crate::action::{FOREST_REGROWTH_DELAY, HARVEST_DELAY, SHELTER_BUILD_DELAY};
 use crate::entity::EntityKind;
 use crate::schedule::ScheduleKind;
 use crate::state::WorldState;
@@ -44,12 +47,41 @@ impl WorldState {
     #[must_use]
     pub fn project_for_lens(&self, lens: &Lens) -> String {
         match lens {
-            Lens::Embodied { entity_name } => self.project_embodied(entity_name),
+            Lens::Embodied { entity_name } => self.project_embodied(entity_name, None),
         }
     }
 
+    /// Builds a Lens projection annotated with Session presence.
+    ///
+    /// Travelers whose controlling Player is not in `online_players` are marked
+    /// `offline`. Entity and control still persist (reconnect / reclaim).
+    #[must_use]
+    pub fn project_for_lens_with_presence(
+        &self,
+        lens: &Lens,
+        online_players: &HashSet<PlayerId>,
+    ) -> String {
+        match lens {
+            Lens::Embodied { entity_name } => {
+                self.project_embodied(entity_name, Some(online_players))
+            }
+        }
+    }
+
+    /// Returns the Player that currently controls `entity_id`, if any.
+    #[must_use]
+    pub fn controlling_player(&self, entity_id: nexus_core::EntityId) -> Option<PlayerId> {
+        self.controls.iter().find_map(|((player_id, controlled), _)| {
+            (*controlled == entity_id).then_some(*player_id)
+        })
+    }
+
     #[allow(clippy::too_many_lines)]
-    fn project_embodied(&self, entity_name: &str) -> String {
+    fn project_embodied(
+        &self,
+        entity_name: &str,
+        online_players: Option<&HashSet<PlayerId>>,
+    ) -> String {
         let Some(body) = self
             .entities
             .values()
@@ -124,6 +156,29 @@ impl WorldState {
             }
         }
 
+        let regrowth: Vec<_> = self
+            .schedules
+            .values()
+            .filter(|schedule| match &schedule.kind {
+                ScheduleKind::RegrowForest { boundary_id, .. } => {
+                    *boundary_id == body.boundary_id
+                }
+                _ => false,
+            })
+            .collect();
+        if !regrowth.is_empty() {
+            lines.push("regrowth:".into());
+            let now = self.clock.time.get();
+            for schedule in regrowth {
+                let remaining = schedule.due_at.get().saturating_sub(now);
+                if let ScheduleKind::RegrowForest { name, .. } = &schedule.kind {
+                    lines.push(format!(
+                        "  - {name} due in {remaining}/{FOREST_REGROWTH_DELAY} ticks"
+                    ));
+                }
+            }
+        }
+
         lines.push("here:".into());
         let mut saw_here = false;
         for entity in self.entities.values().filter(|entity| {
@@ -136,6 +191,12 @@ impl WorldState {
                 )
         }) {
             saw_here = true;
+            let offline = entity.kind == EntityKind::Traveler
+                && online_players.is_some_and(|online| {
+                    self.controlling_player(entity.id)
+                        .is_some_and(|player| !online.contains(&player))
+                });
+            let offline_suffix = if offline { " offline" } else { "" };
             match entity.kind {
                 EntityKind::Shelter => {
                     let quality = self.shelter_quality.get(&entity.id).copied().unwrap_or(1);
@@ -181,7 +242,7 @@ impl WorldState {
                     }
                 }
                 _ => lines.push(format!(
-                    "  - {}#{} ({:?})",
+                    "  - {}#{} ({:?}){offline_suffix}",
                     entity.name,
                     entity.id.get(),
                     entity.kind

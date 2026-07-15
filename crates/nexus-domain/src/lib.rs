@@ -19,8 +19,8 @@ mod state;
 mod world;
 
 pub use action::{
-    Action, DEBT_DUE_DELAY, HARVEST_DELAY, RECIPE_SHELTER_V1, REQUESTED_KIND_WOOD,
-    SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY,
+    Action, DEBT_DUE_DELAY, FOREST_REGROWTH_DELAY, FOREST_TREE_TARGET, HARVEST_DELAY,
+    RECIPE_SHELTER_V1, REQUESTED_KIND_WOOD, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY,
 };
 pub use entity::{EntityKind, EntityLifecycle, EntityRecord};
 pub use knowledge::{KnowledgeSource, shelter_quality_from_practice};
@@ -85,6 +85,7 @@ mod tests {
                     boundary_id: BoundaryId::new(2),
                     schedule_id: ScheduleId::new(1),
                     matures_at: WorldTime::new(5),
+                    completes_schedule_id: None,
                 },
             ),
             EventRecord::new(

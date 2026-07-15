@@ -478,8 +478,17 @@ impl SqliteEventJournal {
                 entity_id,
                 schedule_id,
                 matures_at,
+                completes_schedule_id,
                 ..
             } => {
+                if let Some(completed) = completes_schedule_id {
+                    Self::set_schedule_status(
+                        tx,
+                        *completed,
+                        ScheduleStatus::Completed,
+                        event.commit_position,
+                    )?;
+                }
                 let kind = ScheduleKind::MatureSapling {
                     sapling_id: *entity_id,
                 };
@@ -488,6 +497,30 @@ impl SqliteEventJournal {
                     *schedule_id,
                     *world_id,
                     *matures_at,
+                    &kind,
+                    event.commit_position,
+                )?;
+            }
+            DomainEvent::ForestRegrowthScheduled {
+                world_id,
+                schedule_id,
+                boundary_id,
+                sapling_id,
+                maturation_schedule_id,
+                name,
+                due_at,
+            } => {
+                let kind = ScheduleKind::RegrowForest {
+                    boundary_id: *boundary_id,
+                    sapling_id: *sapling_id,
+                    maturation_schedule_id: *maturation_schedule_id,
+                    name: name.clone(),
+                };
+                Self::insert_pending_schedule(
+                    tx,
+                    *schedule_id,
+                    *world_id,
+                    *due_at,
                     &kind,
                     event.commit_position,
                 )?;

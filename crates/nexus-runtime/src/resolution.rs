@@ -9,11 +9,11 @@ use nexus_core::{
     PersonaId, PlayerId, Revision, ScheduleId, SnapshotId, StreamId, WorldId, WorldTime,
 };
 use nexus_domain::{
-    Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, HARVEST_DELAY, Lens, RECIPE_SHELTER_V1,
-    REQUESTED_KIND_WOOD, ReputationPolicy, ReputationProjection, ReputationStance,
-    SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY, ScheduleKind, ScheduleRecord, ScheduleStatus,
-    SnapshotRecord, WorldState, apply_event, rebuild_from_snapshot, rebuild_world,
-    shelter_quality_from_practice,
+    Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, FOREST_REGROWTH_DELAY, FOREST_TREE_TARGET,
+    HARVEST_DELAY, Lens, RECIPE_SHELTER_V1, REQUESTED_KIND_WOOD, ReputationPolicy,
+    ReputationProjection, ReputationStance, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY,
+    ScheduleKind, ScheduleRecord, ScheduleStatus, SnapshotRecord, WorldState, apply_event,
+    rebuild_from_snapshot, rebuild_world, shelter_quality_from_practice,
 };
 use nexus_events::{
     AppendBatch, DomainEvent, EventJournal, EventRecord, EventStore, PersistedActionOutcome,
@@ -116,37 +116,49 @@ impl Runtime {
     }
 
     /// Ensures the playable forest contains a harvestable Tree (Living World host).
-    ///
-    /// When neither Tree nor Sapling remains (for example after harvest), plants a
-    /// fresh sapling and matures it so Clients can gather again after host restart.
     pub fn ensure_harvestable_tree(&mut self) -> NexusResult<()> {
-        let Some(state) = self.state.as_ref() else {
-            return Ok(());
-        };
-        if state
-            .entities
-            .values()
-            .any(|entity| entity.kind == EntityKind::Tree)
-        {
-            return Ok(());
-        }
-        let has_sapling = state
-            .entities
-            .values()
-            .any(|entity| entity.kind == EntityKind::Sapling);
-        if !has_sapling {
+        self.ensure_harvestable_trees(1)
+    }
+
+    /// Ensures the forest has at least `minimum` Tree or Sapling Entities.
+    ///
+    /// Saplings are matured immediately so Clients can harvest without waiting on boot.
+    /// Natural regrowth after harvest uses [`FOREST_REGROWTH_DELAY`] instead.
+    pub fn ensure_harvestable_trees(&mut self, minimum: usize) -> NexusResult<()> {
+        let minimum = minimum.max(1);
+        loop {
+            let Some(state) = self.state.as_ref() else {
+                return Ok(());
+            };
+            let standing = state
+                .entities
+                .values()
+                .filter(|entity| {
+                    matches!(entity.kind, EntityKind::Tree | EntityKind::Sapling)
+                })
+                .count();
+            if standing >= minimum {
+                break;
+            }
             let action_id = self.next_action_id();
-            match self.submit(Action::PlantSapling {
-                action_id,
-                name: "oak-sapling".into(),
-            })? {
+            let name = format!("oak-{}", standing + 1);
+            match self.submit(Action::PlantSapling { action_id, name })? {
                 ActionResult::Accepted(_) | ActionResult::Duplicate(_) => {}
                 ActionResult::Rejected { reason } => {
                     return Err(NexusError::Persistence(format!(
-                        "ensure harvestable tree plant rejected: {reason}"
+                        "ensure harvestable trees plant rejected: {reason}"
                     )));
                 }
             }
+        }
+        let has_sapling = self.state.as_ref().is_some_and(|state| {
+            state
+                .entities
+                .values()
+                .any(|entity| entity.kind == EntityKind::Sapling)
+        });
+        if !has_sapling {
+            return Ok(());
         }
         let now = self
             .state
@@ -159,9 +171,15 @@ impl Runtime {
         })? {
             ActionResult::Accepted(_) | ActionResult::Duplicate(_) => Ok(()),
             ActionResult::Rejected { reason } => Err(NexusError::Persistence(format!(
-                "ensure harvestable tree rejected: {reason}"
+                "ensure harvestable trees rejected: {reason}"
             ))),
         }
+    }
+
+    /// Forest Tree count target used by the Living World host boot.
+    #[must_use]
+    pub const fn forest_tree_target() -> usize {
+        FOREST_TREE_TARGET
     }
 
     /// Ensures a second village Traveler (`trader`) exists for teach/market playtests.
@@ -1288,7 +1306,8 @@ impl Runtime {
                     } => *scheduled == process_id,
                     ScheduleKind::MatureSapling { .. }
                     | ScheduleKind::DebtDue { .. }
-                    | ScheduleKind::CompleteHarvest { .. } => false,
+                    | ScheduleKind::CompleteHarvest { .. }
+                    | ScheduleKind::RegrowForest { .. } => false,
                 })
             else {
                 return self.reject(action_id, "process schedule missing");
@@ -1738,6 +1757,7 @@ impl Runtime {
             boundary_id,
             schedule_id,
             matures_at,
+            completes_schedule_id: None,
         };
         let accepted = self.commit_at(action_id, world_id, payload, planted_at)?;
         Ok(ActionResult::Accepted(accepted))
@@ -1767,6 +1787,7 @@ impl Runtime {
         Ok(ActionResult::Accepted(accepted))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn resolve_advance_time(
         &mut self,
         action_id: ActionId,
@@ -1812,7 +1833,11 @@ impl Runtime {
         let mut evaluation_results = Vec::new();
         for schedule in due {
             let evaluation_action = ActionId::new(self.allocate_action_id());
-            let payload = evaluate_schedule(working.as_ref(), world_id, &schedule);
+            let payload = evaluate_schedule(working.as_ref(), world_id, &schedule, target);
+            let harvested_boundary = match &payload {
+                DomainEvent::TreeHarvested { boundary_id, .. } => Some(*boundary_id),
+                _ => None,
+            };
             let record = self.build_record(
                 evaluation_action,
                 world_id,
@@ -1836,6 +1861,47 @@ impl Runtime {
                     event_ids: vec![eval_event_id],
                 }),
             ));
+
+            if let Some(boundary_id) = harvested_boundary {
+                let regrowth_action = ActionId::new(self.allocate_action_id());
+                let schedule_id = ScheduleId::new(self.allocate_schedule_id());
+                let sapling_id = EntityId::new(self.allocate_entity_id());
+                let maturation_schedule_id = ScheduleId::new(self.allocate_schedule_id());
+                let due_at = WorldTime::new(target.get() + FOREST_REGROWTH_DELAY);
+                let name = format!("oak-{}", sapling_id.get());
+                let regrowth = DomainEvent::ForestRegrowthScheduled {
+                    world_id,
+                    schedule_id,
+                    boundary_id,
+                    sapling_id,
+                    maturation_schedule_id,
+                    name,
+                    due_at,
+                };
+                let record = self.build_record(
+                    regrowth_action,
+                    world_id,
+                    stream_id,
+                    expected_revision + 1,
+                    target,
+                    regrowth,
+                );
+                expected_revision += 1;
+                apply_event(&mut working, &record)?;
+                let regrowth_event_id = record.id;
+                event_ids.push(regrowth_event_id);
+                events.push(record);
+                outcomes.push(PersistedActionOutcome::Accepted {
+                    action_id: regrowth_action,
+                    event_ids: vec![regrowth_event_id],
+                });
+                evaluation_results.push((
+                    regrowth_action,
+                    ActionResult::Accepted(AcceptedAction {
+                        event_ids: vec![regrowth_event_id],
+                    }),
+                ));
+            }
         }
 
         // Fix primary action outcome to include all event ids.
@@ -2122,6 +2188,7 @@ fn evaluate_schedule(
     world: Option<&WorldState>,
     world_id: WorldId,
     schedule: &nexus_domain::ScheduleRecord,
+    now: WorldTime,
 ) -> DomainEvent {
     match &schedule.kind {
         ScheduleKind::MatureSapling { sapling_id } => {
@@ -2220,6 +2287,43 @@ fn evaluate_schedule(
                     schedule_id: schedule.id,
                     reason: "harvest process or tree no longer present".into(),
                 }
+            }
+        }
+        ScheduleKind::RegrowForest {
+            boundary_id,
+            sapling_id,
+            maturation_schedule_id,
+            name,
+        } => {
+            let Some(world) = world else {
+                return DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "world missing".into(),
+                };
+            };
+            if !world.boundaries.contains_key(boundary_id) {
+                return DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "regrowth boundary missing".into(),
+                };
+            }
+            if world.contains_entity(*sapling_id) {
+                return DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "reserved sapling identity already exists".into(),
+                };
+            }
+            DomainEvent::SaplingPlanted {
+                world_id,
+                entity_id: *sapling_id,
+                name: name.clone(),
+                boundary_id: *boundary_id,
+                schedule_id: *maturation_schedule_id,
+                matures_at: WorldTime::new(now.get() + SAPLING_MATURATION_DELAY),
+                completes_schedule_id: Some(schedule.id),
             }
         }
         ScheduleKind::DebtDue {

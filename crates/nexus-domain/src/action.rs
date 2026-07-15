@@ -7,6 +7,15 @@ use nexus_core::{
 /// Maturation delay in World Time units after planting a sapling.
 pub const SAPLING_MATURATION_DELAY: u64 = 3;
 
+/// World Time units after a Tree is harvested before a replacement Sapling is planted.
+///
+/// With the default ticker (`NEXUS_TICK_MS=1000`), this is ~10 seconds of wall time
+/// before the Sapling appears; maturation then takes [`SAPLING_MATURATION_DELAY`] more ticks.
+pub const FOREST_REGROWTH_DELAY: u64 = 10;
+
+/// Default number of harvestable Trees the Living World host ensures in the forest.
+pub const FOREST_TREE_TARGET: usize = 2;
+
 /// World Time units required to complete a shelter build Process.
 pub const SHELTER_BUILD_DELAY: u64 = 3;
 

@@ -97,12 +97,17 @@ quit
 look
 ```
 
-With ticker at 1s (`NEXUS_TICK_MS=1000`), harvest and shelter each take ~3 ticks. Mid-process, `look` shows `processes:` with progress.
+With ticker at 1s (`NEXUS_TICK_MS=1000`):
+- harvest / shelter: ~3 ticks each
+- forest regrowth after harvest: ~10 ticks until a Sapling appears, then ~3 ticks to mature (`regrowth:` in Lens)
+- boot seeds **2** forest Trees so co-op Clients can harvest in parallel (`harvest <id>` when more than one)
+
+`quit` closes the Client Session. The traveler Entity remains in the World (by design) but other Clients see it marked `offline` until that Player reconnects.
 
 ### Suggested two-Client path
 
-1. Client A (`traveler`): `go forest` → `harvest` → `go village` → `offer`
-2. Client B (`trader`): `go forest` → `harvest` → `go village` → `accept <offer_id>` or `accept <offer_id> deferred`
+1. Client A (`traveler`): `go forest` → `harvest` (or `harvest <id>`) → `go village` → `offer`
+2. Client B (`trader`): `go forest` → `harvest` / `harvest <id>` → `go village` → `accept <offer_id>` or `accept <offer_id> deferred`
 3. Optional: A `teach <trader_id>`; B `observe` while A builds; after deferred due time, B `repay <debt_id>` or let Debt default
 4. Both quit; restart host + CLIs; confirm Offer/Debt/Shelter/guild stance survived absence
 
@@ -134,7 +139,7 @@ World Time ticks every `NEXUS_TICK_MS` milliseconds on the host (default `1000`;
 
 Durable history is stored under `NEXUS_DATA_DIR` (default `data/living-world/events.sqlite`). Stop and restart the host; the same World continues from committed Events. Overdue schedules recover via wall-clock catch-up (`NEXUS_CATCH_UP`, `NEXUS_TICK_MS`).
 
-On boot the host ensures: harvestable Tree, Builders Guild policy, and a village `trader` Entity for co-op playtests.
+On boot the host ensures: at least two harvestable Trees, Builders Guild policy, and a village `trader` Entity for co-op playtests.
 
 ## Quality gates
 
