@@ -466,7 +466,11 @@ impl SqliteEventJournal {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::match_same_arms,
+        clippy::collapsible_match
+    )]
     fn project_schedule(tx: &Transaction<'_>, event: &EventRecord) -> NexusResult<()> {
         match &event.payload {
             DomainEvent::SaplingPlanted {
@@ -515,6 +519,31 @@ impl SqliteEventJournal {
                     event.commit_position,
                 )?;
             }
+            DomainEvent::HarvestProcessStarted {
+                world_id,
+                process_id,
+                tree_id,
+                harvester_id,
+                wood_batch_id,
+                schedule_id,
+                completes_at,
+                ..
+            } => {
+                let kind = ScheduleKind::CompleteHarvest {
+                    process_id: *process_id,
+                    tree_id: *tree_id,
+                    harvester_id: *harvester_id,
+                    wood_batch_id: *wood_batch_id,
+                };
+                Self::insert_pending_schedule(
+                    tx,
+                    *schedule_id,
+                    *world_id,
+                    *completes_at,
+                    &kind,
+                    event.commit_position,
+                )?;
+            }
             DomainEvent::DebtCreated {
                 world_id,
                 debt_id,
@@ -550,6 +579,17 @@ impl SqliteEventJournal {
                     event.commit_position,
                 )?;
             }
+            DomainEvent::TreeHarvested {
+                schedule_id: Some(schedule_id),
+                ..
+            } => {
+                Self::set_schedule_status(
+                    tx,
+                    *schedule_id,
+                    ScheduleStatus::Completed,
+                    event.commit_position,
+                )?;
+            }
             DomainEvent::ScheduleVoided { schedule_id, .. } => {
                 Self::set_schedule_status(
                     tx,
@@ -560,6 +600,7 @@ impl SqliteEventJournal {
             }
             DomainEvent::ScheduleCancelled { schedule_id, .. }
             | DomainEvent::CraftingProcessCancelled { schedule_id, .. }
+            | DomainEvent::HarvestProcessCancelled { schedule_id, .. }
             | DomainEvent::DebtRepaid { schedule_id, .. } => {
                 Self::set_schedule_status(
                     tx,

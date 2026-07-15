@@ -9,7 +9,7 @@ use nexus_core::{
     PersonaId, PlayerId, Revision, ScheduleId, SnapshotId, StreamId, WorldId, WorldTime,
 };
 use nexus_domain::{
-    Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, Lens, RECIPE_SHELTER_V1,
+    Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, HARVEST_DELAY, Lens, RECIPE_SHELTER_V1,
     REQUESTED_KIND_WOOD, ReputationPolicy, ReputationProjection, ReputationStance,
     SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY, ScheduleKind, ScheduleRecord, ScheduleStatus,
     SnapshotRecord, WorldState, apply_event, rebuild_from_snapshot, rebuild_world,
@@ -116,6 +116,9 @@ impl Runtime {
     }
 
     /// Ensures the playable forest contains a harvestable Tree (Living World host).
+    ///
+    /// When neither Tree nor Sapling remains (for example after harvest), plants a
+    /// fresh sapling and matures it so Clients can gather again after host restart.
     pub fn ensure_harvestable_tree(&mut self) -> NexusResult<()> {
         let Some(state) = self.state.as_ref() else {
             return Ok(());
@@ -127,14 +130,28 @@ impl Runtime {
         {
             return Ok(());
         }
-        if !state
+        let has_sapling = state
             .entities
             .values()
-            .any(|entity| entity.kind == EntityKind::Sapling)
-        {
-            return Ok(());
+            .any(|entity| entity.kind == EntityKind::Sapling);
+        if !has_sapling {
+            let action_id = self.next_action_id();
+            match self.submit(Action::PlantSapling {
+                action_id,
+                name: "oak-sapling".into(),
+            })? {
+                ActionResult::Accepted(_) | ActionResult::Duplicate(_) => {}
+                ActionResult::Rejected { reason } => {
+                    return Err(NexusError::Persistence(format!(
+                        "ensure harvestable tree plant rejected: {reason}"
+                    )));
+                }
+            }
         }
-        let now = state.clock.time.get();
+        let now = self
+            .state
+            .as_ref()
+            .map_or(0, |state| state.clock.time.get());
         let action_id = self.next_action_id();
         match self.submit(Action::AdvanceTime {
             action_id,
@@ -143,6 +160,30 @@ impl Runtime {
             ActionResult::Accepted(_) | ActionResult::Duplicate(_) => Ok(()),
             ActionResult::Rejected { reason } => Err(NexusError::Persistence(format!(
                 "ensure harvestable tree rejected: {reason}"
+            ))),
+        }
+    }
+
+    /// Ensures a second village Traveler (`trader`) exists for teach/market playtests.
+    pub fn ensure_village_trader(&mut self) -> NexusResult<()> {
+        let Some(state) = self.state.as_ref() else {
+            return Ok(());
+        };
+        if state
+            .entities
+            .values()
+            .any(|entity| entity.name.eq_ignore_ascii_case("trader"))
+        {
+            return Ok(());
+        }
+        let action_id = self.next_action_id();
+        match self.submit(Action::CreateEntity {
+            action_id,
+            name: "trader".into(),
+        })? {
+            ActionResult::Accepted(_) | ActionResult::Duplicate(_) => Ok(()),
+            ActionResult::Rejected { reason } => Err(NexusError::Persistence(format!(
+                "ensure village trader rejected: {reason}"
             ))),
         }
     }
@@ -208,6 +249,17 @@ impl Runtime {
                     if let DomainEvent::SaplingPlanted { schedule_id, .. } = &event.payload {
                         next_schedule_id = next_schedule_id.max(schedule_id.get() + 1);
                     }
+                }
+                DomainEvent::HarvestProcessStarted {
+                    process_id,
+                    wood_batch_id,
+                    schedule_id,
+                    ..
+                } => {
+                    next_entity_id = next_entity_id
+                        .max(process_id.get() + 1)
+                        .max(wood_batch_id.get() + 1);
+                    next_schedule_id = next_schedule_id.max(schedule_id.get() + 1);
                 }
                 DomainEvent::TreeHarvested { wood_batch_id, .. } => {
                     next_entity_id = next_entity_id.max(wood_batch_id.get() + 1);
@@ -373,7 +425,40 @@ impl Runtime {
             .as_mut()
             .expect("journal checked")
             .save_snapshot(&snapshot)?;
+        info!(
+            snapshot_id = snapshot_id.get(),
+            included_commit_position = last.commit_position,
+            "snapshot created"
+        );
         Ok(snapshot_id)
+    }
+
+    /// Creates a Snapshot when enough commits have accrued since the last one.
+    ///
+    /// `every_n_commits == 0` disables periodic snapshots. Bootstrap still creates
+    /// an initial Snapshot separately.
+    pub fn maybe_create_periodic_snapshot(
+        &mut self,
+        every_n_commits: u64,
+    ) -> NexusResult<Option<SnapshotId>> {
+        if every_n_commits == 0 || self.journal.is_none() {
+            return Ok(None);
+        }
+        let Some(last) = self.store.events().last() else {
+            return Ok(None);
+        };
+        let current = last.commit_position;
+        let world_id = last.world_id;
+        let prior = self
+            .journal
+            .as_ref()
+            .expect("journal checked")
+            .latest_valid_snapshot(world_id)?
+            .map_or(0, |snapshot| snapshot.included_commit_position);
+        if current.saturating_sub(prior) < every_n_commits {
+            return Ok(None);
+        }
+        Ok(Some(self.create_snapshot()?))
     }
 
     /// Boots a playable World with traveler, forest sapling, and maturation schedule.
@@ -568,6 +653,11 @@ impl Runtime {
                 process_id,
                 initiated_by,
             } => self.resolve_cancel_crafting_process(action_id, process_id, initiated_by),
+            Action::CancelHarvestProcess {
+                action_id,
+                process_id,
+                initiated_by,
+            } => self.resolve_cancel_harvest_process(action_id, process_id, initiated_by),
             Action::TeachShelterRecipe {
                 action_id,
                 teacher_id,
@@ -929,16 +1019,81 @@ impl Runtime {
         if harvester.boundary_id != tree.boundary_id {
             return self.reject(action_id, "tree is not in the same boundary");
         }
+        let tree_busy = world
+            .schedules
+            .values()
+            .any(|schedule| match &schedule.kind {
+                ScheduleKind::CompleteHarvest {
+                    tree_id: scheduled, ..
+                } => *scheduled == tree_id,
+                _ => false,
+            });
+        if tree_busy {
+            return self.reject(action_id, "tree is already being harvested");
+        }
         let world_id = world.world_id();
         let boundary_id = tree.boundary_id;
+        let process_id = EntityId::new(self.allocate_entity_id());
         let wood_batch_id = EntityId::new(self.allocate_entity_id());
-        let payload = DomainEvent::TreeHarvested {
+        let schedule_id = ScheduleId::new(self.allocate_schedule_id());
+        let started_at = self.next_event_time();
+        let completes_at = WorldTime::new(started_at.get() + HARVEST_DELAY);
+        let payload = DomainEvent::HarvestProcessStarted {
             world_id,
+            process_id,
             tree_id,
-            wood_batch_id,
             harvester_id,
+            wood_batch_id,
+            schedule_id,
+            completes_at,
             boundary_id,
-            quantity: 1,
+        };
+        let accepted = self.commit_at(action_id, world_id, payload, started_at)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_cancel_harvest_process(
+        &mut self,
+        action_id: ActionId,
+        process_id: EntityId,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        let (world_id, schedule_id, harvester_id) = {
+            let Some(world) = self.state.as_ref() else {
+                return self.reject(action_id, "world does not exist");
+            };
+            let Some(process) = world.entities.get(&process_id) else {
+                return self.reject(action_id, "process does not exist");
+            };
+            if process.kind != EntityKind::HarvestProcess {
+                return self.reject(action_id, "entity is not a harvest process");
+            }
+            let Some(schedule) = world
+                .schedules
+                .values()
+                .find(|schedule| match &schedule.kind {
+                    ScheduleKind::CompleteHarvest {
+                        process_id: scheduled,
+                        ..
+                    } => *scheduled == process_id,
+                    _ => false,
+                })
+            else {
+                return self.reject(action_id, "process schedule missing");
+            };
+            let ScheduleKind::CompleteHarvest { harvester_id, .. } = &schedule.kind else {
+                return self.reject(action_id, "process schedule missing");
+            };
+            (world.world_id(), schedule.id, *harvester_id)
+        };
+        if let Some(rejected) = self.require_control(initiated_by, harvester_id) {
+            return Ok(rejected);
+        }
+        let payload = DomainEvent::HarvestProcessCancelled {
+            world_id,
+            process_id,
+            schedule_id,
+            harvester_id,
         };
         let accepted = self.commit(action_id, world_id, payload)?;
         Ok(ActionResult::Accepted(accepted))
@@ -1131,7 +1286,9 @@ impl Runtime {
                         process_id: scheduled,
                         ..
                     } => *scheduled == process_id,
-                    ScheduleKind::MatureSapling { .. } | ScheduleKind::DebtDue { .. } => false,
+                    ScheduleKind::MatureSapling { .. }
+                    | ScheduleKind::DebtDue { .. }
+                    | ScheduleKind::CompleteHarvest { .. } => false,
                 })
             else {
                 return self.reject(action_id, "process schedule missing");
@@ -1960,6 +2117,7 @@ impl Default for Runtime {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn evaluate_schedule(
     world: Option<&WorldState>,
     world_id: WorldId,
@@ -2021,6 +2179,47 @@ fn evaluate_schedule(
                     schedule_id: schedule.id,
                     reason: "crafting process no longer present".into(),
                 },
+            }
+        }
+        ScheduleKind::CompleteHarvest {
+            process_id,
+            tree_id,
+            harvester_id,
+            wood_batch_id,
+        } => {
+            let Some(world) = world else {
+                return DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "world missing".into(),
+                };
+            };
+            let process_ok = world
+                .entities
+                .get(process_id)
+                .is_some_and(|entity| entity.kind == EntityKind::HarvestProcess);
+            let tree_ok = world
+                .entities
+                .get(tree_id)
+                .is_some_and(|entity| entity.kind == EntityKind::Tree);
+            if process_ok && tree_ok {
+                let boundary_id = world.entities.get(tree_id).expect("tree").boundary_id;
+                DomainEvent::TreeHarvested {
+                    world_id,
+                    tree_id: *tree_id,
+                    wood_batch_id: *wood_batch_id,
+                    harvester_id: *harvester_id,
+                    boundary_id,
+                    quantity: 1,
+                    process_id: Some(*process_id),
+                    schedule_id: Some(schedule.id),
+                }
+            } else {
+                DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "harvest process or tree no longer present".into(),
+                }
             }
         }
         ScheduleKind::DebtDue {

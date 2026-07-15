@@ -1,5 +1,6 @@
 //! TCP World server exposing EARST only through observer protocol messages.
 
+use std::collections::HashSet;
 use std::env;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
@@ -36,10 +37,18 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     runtime
         .ensure_builders_guild_policy()
         .map_err(|error| std::io::Error::other(error.to_string()))?;
-    let state = Arc::new(Mutex::new(WorldHost { runtime }));
+    runtime
+        .ensure_village_trader()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    log_world_ready(&runtime);
+    let state = Arc::new(Mutex::new(WorldHost {
+        runtime,
+        active_players: HashSet::new(),
+    }));
     spawn_world_ticker(Arc::clone(&state));
     let listener = TcpListener::bind(bind)?;
     info!(%bind, "Living World listening for Clients");
+    info!("connect with: cargo run -p nexus-cli");
 
     let mut next_session_id = 1_u64;
     for connection in listener.incoming() {
@@ -62,6 +71,8 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
 
 struct WorldHost {
     runtime: Runtime,
+    /// Players with an open Session on this process (not durable).
+    active_players: HashSet<PlayerId>,
 }
 
 struct SessionContext {
@@ -94,7 +105,15 @@ fn spawn_world_ticker(host: Arc<Mutex<WorldHost>>) {
                         .state()
                         .map(|state| state.clock.time.get())
                         .unwrap_or_default();
-                    info!(world_time = time, "world time advanced");
+                    tracing::debug!(world_time = time, "world time advanced");
+                    let every = snapshot_every_commits();
+                    match host.runtime.maybe_create_periodic_snapshot(every) {
+                        Ok(Some(snapshot_id)) => {
+                            info!(snapshot_id = snapshot_id.get(), "periodic snapshot saved");
+                        }
+                        Ok(None) => {}
+                        Err(error) => warn!(%error, "periodic snapshot failed"),
+                    }
                 }
                 Ok(_) => {}
                 Err(error) => warn!(%error, "world tick failed"),
@@ -143,6 +162,10 @@ fn handle_client(
         }
     }
 
+    if let Some(player_id) = session.player_id {
+        let mut host = host.lock().expect("host lock");
+        host.active_players.remove(&player_id);
+    }
     info!(%session_id, "client disconnected");
     Ok(())
 }
@@ -182,8 +205,14 @@ fn dispatch(
             observer_id,
             player_id,
         } => {
-            let observer = open_observer(host, &client_name, observer_id)?;
+            // Grant control first so a new Observer Lens can embody the controlled Entity.
             let player = open_player(host, &client_name, player_id)?;
+            {
+                let mut host = host.lock().expect("host lock");
+                host.active_players.insert(player);
+            }
+            let body_name = controlled_body_name(host, player);
+            let observer = open_observer(host, &client_name, observer_id, &body_name)?;
             session.open = true;
             session.observer_id = Some(observer);
             session.player_id = Some(player);
@@ -192,6 +221,7 @@ fn dispatch(
                 %client_name,
                 observer_id = observer.get(),
                 player_id = player.get(),
+                body = %body_name,
                 "session opened"
             );
             send(
@@ -275,7 +305,12 @@ fn dispatch(
                 ClientAction::RevokeControl => {
                     submit_revoke_control(host, observer, player, action_id)
                 }
-                ClientAction::HarvestTree => submit_harvest_tree(host, observer, player, action_id),
+                ClientAction::HarvestTree { tree_id } => {
+                    submit_harvest_tree(host, observer, player, action_id, tree_id)
+                }
+                ClientAction::CancelHarvestProcess => {
+                    submit_cancel_harvest(host, observer, player, action_id)
+                }
                 ClientAction::LearnShelterRecipe => {
                     submit_learn_recipe(host, observer, player, action_id)
                 }
@@ -367,6 +402,7 @@ fn open_observer(
     host: &Mutex<WorldHost>,
     client_name: &str,
     resume: Option<u64>,
+    body_name: &str,
 ) -> std::io::Result<ObserverId> {
     let mut host = host.lock().expect("host lock");
     if let Some(raw) = resume {
@@ -382,7 +418,7 @@ fn open_observer(
         return Err(std::io::Error::other("unknown observer_id"));
     }
     host.runtime
-        .create_observer(client_name, &Lens::embodied_traveler())
+        .create_observer(client_name, &Lens::embodied(body_name))
         .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
@@ -398,6 +434,7 @@ fn open_player(
             return Err(std::io::Error::other("world missing"));
         };
         if state.players.contains_key(&player_id) {
+            ensure_playable_control(&mut host, player_id)?;
             return Ok(player_id);
         }
         return Err(std::io::Error::other("unknown player_id"));
@@ -435,41 +472,144 @@ fn open_player(
         })
         .ok_or_else(|| std::io::Error::other("player creation produced no identity"))?;
 
-    maybe_grant_primary_traveler(&mut host, player_id)?;
+    ensure_playable_control(&mut host, player_id)?;
     Ok(player_id)
 }
 
-/// Grants the primary traveler to a newly created Player when nobody controls it yet.
-fn maybe_grant_primary_traveler(host: &mut WorldHost, player_id: PlayerId) -> std::io::Result<()> {
-    let Some(state) = host.runtime.state() else {
-        return Ok(());
-    };
-    let Some(traveler) = state
-        .entities
-        .values()
-        .find(|entity| entity.kind == EntityKind::Traveler)
-    else {
-        return Ok(());
-    };
-    let traveler_id = traveler.id;
-    let already_controlled = state
-        .controls
-        .values()
-        .any(|grant| grant.entity_id == traveler_id);
-    if already_controlled {
-        return Ok(());
+/// Ensures a playable Traveler body for a Session Player.
+///
+/// Order: keep existing grant → grant free body (`traveler`, then `trader`) →
+/// reclaim a body held only by a Player without an active Session.
+fn ensure_playable_control(host: &mut WorldHost, player_id: PlayerId) -> std::io::Result<()> {
+    let preferred = ["traveler", "trader"];
+    let free_entity;
+    let reclaim;
+    {
+        let Some(state) = host.runtime.state() else {
+            return Ok(());
+        };
+        if !state.entities_controlled_by(player_id).is_empty() {
+            return Ok(());
+        }
+
+        free_entity = preferred.iter().find_map(|name| {
+            state.entities.values().find_map(|entity| {
+                (entity.kind == EntityKind::Traveler
+                    && entity.name.eq_ignore_ascii_case(name)
+                    && !state
+                        .controls
+                        .values()
+                        .any(|grant| grant.entity_id == entity.id))
+                .then_some(entity.id)
+            })
+        });
+
+        reclaim = preferred.iter().find_map(|name| {
+            let entity = state.entities.values().find(|entity| {
+                entity.kind == EntityKind::Traveler && entity.name.eq_ignore_ascii_case(name)
+            })?;
+            let holder = state
+                .controls
+                .values()
+                .find(|grant| grant.entity_id == entity.id)
+                .map(|grant| grant.player_id)?;
+            if host.active_players.contains(&holder) {
+                return None;
+            }
+            Some((holder, entity.id))
+        });
     }
 
+    if let Some(entity_id) = free_entity {
+        return grant_control(host, player_id, entity_id);
+    }
+    if let Some((from_player_id, entity_id)) = reclaim {
+        return reclaim_control(host, from_player_id, player_id, entity_id);
+    }
+
+    warn!(%player_id, "no playable traveler available for control grant");
+    Ok(())
+}
+
+fn grant_control(
+    host: &mut WorldHost,
+    player_id: PlayerId,
+    entity_id: EntityId,
+) -> std::io::Result<()> {
     let action_id = host.runtime.next_action_id();
     match host.runtime.submit(Action::GrantEntityControl {
         action_id,
         player_id,
-        entity_id: traveler_id,
+        entity_id,
     }) {
         Ok(ActionResult::Accepted(_) | ActionResult::Duplicate(_)) => Ok(()),
         Ok(ActionResult::Rejected { reason }) => Err(std::io::Error::other(reason)),
         Err(error) => Err(std::io::Error::other(error.to_string())),
     }
+}
+
+fn reclaim_control(
+    host: &mut WorldHost,
+    from_player_id: PlayerId,
+    to_player_id: PlayerId,
+    entity_id: EntityId,
+) -> std::io::Result<()> {
+    let action_id = host.runtime.next_action_id();
+    match host.runtime.submit(Action::TransferEntityControl {
+        action_id,
+        from_player_id,
+        to_player_id,
+        entity_id,
+    }) {
+        Ok(ActionResult::Accepted(_) | ActionResult::Duplicate(_)) => {
+            info!(
+                %from_player_id,
+                %to_player_id,
+                %entity_id,
+                "reclaimed control from inactive player"
+            );
+            Ok(())
+        }
+        Ok(ActionResult::Rejected { reason }) => Err(std::io::Error::other(reason)),
+        Err(error) => Err(std::io::Error::other(error.to_string())),
+    }
+}
+
+fn controlled_body_name(host: &Mutex<WorldHost>, player_id: PlayerId) -> String {
+    let host = host.lock().expect("host lock");
+    let Some(state) = host.runtime.state() else {
+        return "traveler".into();
+    };
+    controlled_entity(state, player_id)
+        .and_then(|entity_id| state.entities.get(&entity_id))
+        .map_or_else(|| "traveler".into(), |entity| entity.name.clone())
+}
+
+fn log_world_ready(runtime: &Runtime) {
+    let Some(state) = runtime.state() else {
+        warn!("world missing after bootstrap");
+        return;
+    };
+    let trees = state
+        .entities
+        .values()
+        .filter(|entity| entity.kind == EntityKind::Tree)
+        .count();
+    let travelers = state
+        .entities
+        .values()
+        .filter(|entity| entity.kind == EntityKind::Traveler)
+        .count();
+    let guild = state.reputation_policies.contains_key("builders_guild");
+    info!(
+        world = %state.metadata.name,
+        revision = state.revision.get(),
+        world_time = state.clock.time.get(),
+        travelers,
+        trees,
+        builders_guild = guild,
+        "playable World ready (village ↔ forest)"
+    );
 }
 
 fn require_session(writer: &mut TcpStream, session: &SessionContext) -> std::io::Result<bool> {
@@ -536,7 +676,79 @@ fn submit_move(
     remember_outcome(&mut host, observer_id, client_action_id, outcome)
 }
 
+fn snapshot_every_commits() -> u64 {
+    env::var("NEXUS_SNAPSHOT_EVERY")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(50)
+}
+
 fn submit_harvest_tree(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+    requested_tree_id: Option<u64>,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(harvester_id) = controlled_entity(state, player_id) else {
+        return ActionOutcome::Rejected {
+            reason: "player does not control entity".into(),
+        };
+    };
+    let Some(harvester) = state.entities.get(&harvester_id) else {
+        return ActionOutcome::Rejected {
+            reason: "harvester does not exist".into(),
+        };
+    };
+    let boundary = harvester.boundary_id;
+    let trees: Vec<_> = state
+        .entities
+        .values()
+        .filter(|entity| entity.kind == EntityKind::Tree && entity.boundary_id == boundary)
+        .map(|entity| entity.id)
+        .collect();
+    let tree_id = if let Some(raw) = requested_tree_id {
+        let id = EntityId::new(raw);
+        if !trees.contains(&id) {
+            return ActionOutcome::Rejected {
+                reason: "tree not in current boundary".into(),
+            };
+        }
+        id
+    } else if trees.len() == 1 {
+        trees[0]
+    } else if trees.is_empty() {
+        return ActionOutcome::Rejected {
+            reason: "no tree in current boundary".into(),
+        };
+    } else {
+        return ActionOutcome::Rejected {
+            reason: "multiple trees here; use harvest <tree_id>".into(),
+        };
+    };
+    let action = Action::HarvestTree {
+        action_id: host.runtime.next_action_id(),
+        tree_id,
+        harvester_id,
+        initiated_by: Some(player_id),
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_cancel_harvest(
     host: &Mutex<WorldHost>,
     observer_id: ObserverId,
     player_id: PlayerId,
@@ -564,22 +776,20 @@ fn submit_harvest_tree(
             reason: "harvester does not exist".into(),
         };
     };
-    let Some(tree_id) = state
+    let boundary = harvester.boundary_id;
+    let Some(process_id) = state
         .entities
         .values()
-        .find(|entity| {
-            entity.kind == EntityKind::Tree && entity.boundary_id == harvester.boundary_id
-        })
+        .find(|entity| entity.kind == EntityKind::HarvestProcess && entity.boundary_id == boundary)
         .map(|entity| entity.id)
     else {
         return ActionOutcome::Rejected {
-            reason: "no tree in current boundary".into(),
+            reason: "process does not exist".into(),
         };
     };
-    let action = Action::HarvestTree {
+    let action = Action::CancelHarvestProcess {
         action_id: host.runtime.next_action_id(),
-        tree_id,
-        harvester_id,
+        process_id,
         initiated_by: Some(player_id),
     };
     let outcome = submit_action(&mut host, action);

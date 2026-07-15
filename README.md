@@ -10,18 +10,14 @@ Living World is the first application on Nexus — the host process that keeps R
 
 ## Status
 
-Horizon II through Milestone 7.
+Horizon III complete (Milestones 8–12 + Completion Gate).
 
-- World host exposes EARST through the observer protocol (`nexus-wire` v2)
-- Terminal Client connects remotely with Lens-filtered projections
-- Topology: `village ↔ forest`
-- Movement Actions are validated by the runtime
-- World Time advances on the host without Clients (`NEXUS_TICK_MS`)
-- Saplings mature through scheduled reevaluation (not future facts)
-- Durable Event journal (SQLite) survives process stop/restart
-- Snapshots accelerate reconstruction; corrupt Snapshots fall back safely
-- Durable schedules recover after downtime (catch-up); cancellation is explicit
-- Observers, subscriptions, projection deltas, and Action resolve after reconnect
+- Player control of Entities (`nexus-wire` v3)
+- Crafting: Tree → WoodBatch → timed Process → Shelter
+- Practice quality, Teach / Observe (Knowledge ≠ mastery)
+- Builders Guild reputation projections (Event-derived)
+- Village Market barter + deferred Debt / default
+- Durable journal, World Time ticker, catch-up after downtime
 
 ## Architecture
 
@@ -66,30 +62,79 @@ Terminal 1 — start the World host:
 cargo run -p living-world
 ```
 
-Terminal 2 — connect a Client:
+Fresh World (wipe journal):
+
+```bash
+rm -rf data/living-world
+cargo run -p living-world
+```
+
+Terminal 2 — connect as the primary traveler:
 
 ```bash
 cargo run -p nexus-cli
-# or: cargo run -p nexus-cli -- 127.0.0.1:7420
 ```
+
+Optional Terminal 3 — second Client receives control of `trader` (teach / market):
+
+```bash
+cargo run -p nexus-cli
+```
+
+Bind address defaults to `127.0.0.1:7420`. Override with `NEXUS_BIND`.
+
+### Suggested solo path (Horizon III gate)
+
+```text
+look
+go forest
+harvest              # waits for World Time; prints harvest complete + Lens
+learn
+go village
+build                # waits for World Time; prints shelter build complete + Lens
+quit
+# restart nexus-cli — Entity and Shelter should still be there
+look
+```
+
+With ticker at 1s (`NEXUS_TICK_MS=1000`), harvest and shelter each take ~3 ticks. Mid-process, `look` shows `processes:` with progress.
+
+### Suggested two-Client path
+
+1. Client A (`traveler`): `go forest` → `harvest` → `go village` → `offer`
+2. Client B (`trader`): `go forest` → `harvest` → `go village` → `accept <offer_id>` or `accept <offer_id> deferred`
+3. Optional: A `teach <trader_id>`; B `observe` while A builds; after deferred due time, B `repay <debt_id>` or let Debt default
+4. Both quit; restart host + CLIs; confirm Offer/Debt/Shelter/guild stance survived absence
 
 ### Client commands
 
 ```text
 look
-go forest
-go village
+sync
+go <village|forest>
+harvest [id]
+cancel-harvest
+learn
+build
+cancel-build
+teach <entity_id>
+observe
+offer
+accept <offer_id> [deferred]
+cancel-offer <offer_id>
+repay <debt_id>
+resolve <action_id>
 help
 quit
 ```
 
 The Client can disconnect. The host keeps the World.
 
-Bind address defaults to `127.0.0.1:7420`. Override with `NEXUS_BIND`.
-
 World Time ticks every `NEXUS_TICK_MS` milliseconds on the host (default `1000`; `0` disables).
 
-Durable history is stored under `NEXUS_DATA_DIR` (default `data/living-world/events.sqlite`). Stop and restart the host; the same World continues from committed Events, optionally accelerated by Snapshots. Overdue schedules are recovered via wall-clock catch-up (`NEXUS_CATCH_UP`, `NEXUS_TICK_MS`).
+Durable history is stored under `NEXUS_DATA_DIR` (default `data/living-world/events.sqlite`). Stop and restart the host; the same World continues from committed Events. Overdue schedules recover via wall-clock catch-up (`NEXUS_CATCH_UP`, `NEXUS_TICK_MS`).
+
+On boot the host ensures: harvestable Tree, Builders Guild policy, and a village `trader` Entity for co-op playtests.
 
 ## Quality gates
 
@@ -101,25 +146,10 @@ cargo fmt --all -- --check
 ./scripts/check-docs.sh
 ```
 
-## Architecture notes
+## Documentation
 
-Authoritative execution follows EARST:
+Start at [`docs/001_INDEX.md`](docs/001_INDEX.md). Canonical EARST is [`docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md`](docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md). Roadmap: [`docs/019_ROADMAP.md`](docs/019_ROADMAP.md). Agent onboarding: [`AGENTS.md`](AGENTS.md).
 
-```text
-Entity → Action → Resolution → State → Time
-```
+## License
 
-Canonical semantics: [`docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md`](docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md)
-
-Start reading at [`docs/001_INDEX.md`](docs/001_INDEX.md).
-
-## Dependency Policy
-
-- Prefer the Rust standard library.
-- New third-party crates require justification and an ADR when structural.
-- No graphical, rendering, or game-engine dependencies in runtime crates.
-- Clients must not gain direct access to Runtime State.
-
-## Versioning
-
-Crates share the workspace version (`0.1.0` during early milestones).
+See repository license file when present.

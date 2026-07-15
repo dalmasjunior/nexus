@@ -107,14 +107,46 @@ fn handle_command(session: &mut ClientSession, command: &str) -> CommandOutcome 
                     println!("that action was already processed");
                 }
                 Ok(ActionOutcome::Rejected { reason }) => {
-                    println!("cannot go there: {reason}");
+                    if reason.contains("stale revision") {
+                        println!("cannot go there: stale revision (try `look` then `go` again)");
+                    } else {
+                        println!("cannot go there: {reason}");
+                    }
                 }
                 Err(error) => println!("move failed: {error}"),
             }
             CommandOutcome::Continue
         }
         "harvest" => {
-            report_simple(session.harvest(), "harvested wood", "cannot harvest");
+            let tree_id = match parts.next() {
+                None => None,
+                Some(value) if value.eq_ignore_ascii_case("tree") => None,
+                Some(value) => {
+                    if let Ok(id) = value.parse::<u64>() {
+                        Some(id)
+                    } else {
+                        println!("usage: harvest [<tree_entity_id>]");
+                        return CommandOutcome::Continue;
+                    }
+                }
+            };
+            let result = session.harvest(tree_id);
+            report_timed_process(
+                session,
+                result,
+                "harvesting",
+                "started harvest",
+                "harvest complete",
+                "cannot harvest",
+            );
+            CommandOutcome::Continue
+        }
+        "cancel-harvest" => {
+            report_simple(
+                session.cancel_harvest(),
+                "cancelled harvest",
+                "cannot cancel harvest",
+            );
             CommandOutcome::Continue
         }
         "learn" => {
@@ -126,9 +158,13 @@ fn handle_command(session: &mut ClientSession, command: &str) -> CommandOutcome 
             CommandOutcome::Continue
         }
         "build" => {
-            report_simple(
-                session.build_shelter(),
+            let result = session.build_shelter();
+            report_timed_process(
+                session,
+                result,
+                "building",
                 "started shelter build",
+                "shelter build complete",
                 "cannot build",
             );
             CommandOutcome::Continue
@@ -229,12 +265,45 @@ fn report_simple(result: std::io::Result<ActionOutcome>, accepted: &str, rejecte
     }
 }
 
+fn report_timed_process(
+    session: &mut ClientSession,
+    result: std::io::Result<ActionOutcome>,
+    process_marker: &str,
+    started: &str,
+    finished: &str,
+    rejected_prefix: &str,
+) {
+    match result {
+        Ok(ActionOutcome::Accepted) | Ok(ActionOutcome::Duplicate) => {
+            println!("{started}.");
+            println!("waiting for World Time…");
+            match session.wait_until_process_absent(process_marker) {
+                Ok(true) => {
+                    println!("{finished}.");
+                    if let Some(text) = session.last_projection() {
+                        println!("{text}");
+                    }
+                }
+                Ok(false) => {
+                    println!("still in progress; type `look` to check.");
+                }
+                Err(error) => println!("wait failed: {error}"),
+            }
+        }
+        Ok(ActionOutcome::Rejected { reason }) => {
+            println!("{rejected_prefix}: {reason}");
+        }
+        Err(error) => println!("{rejected_prefix}: {error}"),
+    }
+}
+
 fn print_help() {
     println!("commands:");
     println!("  look            request a projection from the World host");
     println!("  sync            resynchronize subscription from current cursor");
     println!("  go <place>      submit a movement Action (village | forest)");
-    println!("  harvest         gather wood from a Tree here");
+    println!("  harvest [id]    start timed harvest (unique Tree, or by Entity id)");
+    println!("  cancel-harvest  interrupt harvest (Tree remains)");
     println!("  learn           acquire shelter recipe Knowledge");
     println!("  build           start a timed shelter Crafting Process");
     println!("  cancel-build    interrupt the Process (materials stay consumed)");

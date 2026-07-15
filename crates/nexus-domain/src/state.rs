@@ -37,16 +37,16 @@ pub struct WorldState {
     #[serde(default)]
     pub personas: BTreeMap<PersonaId, PersonaRecord>,
     /// Active Entity control grants keyed by (player, entity).
-    #[serde(default)]
+    #[serde(default, with = "crate::serde_maps::controls")]
     pub controls: BTreeMap<(PlayerId, EntityId), ControlGrant>,
     /// Recipe Knowledge held by Entities: (entity_id, recipe_id).
     #[serde(default)]
     pub knowledge: BTreeSet<(EntityId, String)>,
     /// Provenance for acquired Recipe Knowledge.
-    #[serde(default)]
+    #[serde(default, with = "crate::serde_maps::knowledge_source_map")]
     pub knowledge_source: BTreeMap<(EntityId, String), KnowledgeSource>,
     /// Completed practice counts keyed by (entity_id, recipe_id). Derived from history.
-    #[serde(default)]
+    #[serde(default, with = "crate::serde_maps::practice_counts_map")]
     pub practice_counts: BTreeMap<(EntityId, String), u32>,
     /// Shelter outcome quality keyed by shelter Entity identity.
     #[serde(default)]

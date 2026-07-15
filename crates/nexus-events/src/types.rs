@@ -36,6 +36,10 @@ pub const EVENT_ENTITY_CONTROL_REVOKED: &str = "entity.control_revoked";
 pub const EVENT_ENTITY_CONTROL_TRANSFERRED: &str = "entity.control_transferred";
 /// Stable type name for [`DomainEvent::TreeHarvested`].
 pub const EVENT_TREE_HARVESTED: &str = "tree.harvested";
+/// Stable type name for [`DomainEvent::HarvestProcessStarted`].
+pub const EVENT_HARVEST_PROCESS_STARTED: &str = "harvest.process_started";
+/// Stable type name for [`DomainEvent::HarvestProcessCancelled`].
+pub const EVENT_HARVEST_PROCESS_CANCELLED: &str = "harvest.process_cancelled";
 /// Stable type name for [`DomainEvent::RecipeKnowledgeAcquired`].
 pub const EVENT_RECIPE_KNOWLEDGE_ACQUIRED: &str = "recipe.knowledge_acquired";
 /// Stable type name for [`DomainEvent::CraftingProcessStarted`].
@@ -214,6 +218,36 @@ pub enum DomainEvent {
         /// Controlled Entity.
         entity_id: EntityId,
     },
+    /// A timed Harvest Process started against a Tree.
+    HarvestProcessStarted {
+        /// World identity.
+        world_id: WorldId,
+        /// Harvest Process Entity.
+        process_id: EntityId,
+        /// Tree being harvested (remains until completion).
+        tree_id: EntityId,
+        /// Harvester Entity.
+        harvester_id: EntityId,
+        /// Reserved WoodBatch identity (created only on completion).
+        wood_batch_id: EntityId,
+        /// Completion schedule identity.
+        schedule_id: ScheduleId,
+        /// Due World Time for completion reevaluation.
+        completes_at: WorldTime,
+        /// Boundary where the Process occurs.
+        boundary_id: BoundaryId,
+    },
+    /// A Harvest Process was cancelled before completion.
+    HarvestProcessCancelled {
+        /// World identity.
+        world_id: WorldId,
+        /// Harvest Process Entity.
+        process_id: EntityId,
+        /// Cancelled schedule identity.
+        schedule_id: ScheduleId,
+        /// Harvester who initiated the Process.
+        harvester_id: EntityId,
+    },
     /// A Tree was harvested into a WoodBatch.
     TreeHarvested {
         /// World identity.
@@ -228,6 +262,12 @@ pub enum DomainEvent {
         boundary_id: BoundaryId,
         /// Quantity of wood in the batch.
         quantity: u32,
+        /// Harvest Process removed on completion (absent in pre-timed harvest Events).
+        #[serde(default)]
+        process_id: Option<EntityId>,
+        /// Completed harvest schedule (absent in pre-timed harvest Events).
+        #[serde(default)]
+        schedule_id: Option<ScheduleId>,
     },
     /// An Entity acquired Recipe Knowledge.
     RecipeKnowledgeAcquired {
@@ -486,6 +526,8 @@ impl DomainEvent {
             Self::EntityControlGranted { .. } => EVENT_ENTITY_CONTROL_GRANTED,
             Self::EntityControlRevoked { .. } => EVENT_ENTITY_CONTROL_REVOKED,
             Self::EntityControlTransferred { .. } => EVENT_ENTITY_CONTROL_TRANSFERRED,
+            Self::HarvestProcessStarted { .. } => EVENT_HARVEST_PROCESS_STARTED,
+            Self::HarvestProcessCancelled { .. } => EVENT_HARVEST_PROCESS_CANCELLED,
             Self::TreeHarvested { .. } => EVENT_TREE_HARVESTED,
             Self::RecipeKnowledgeAcquired { .. } => EVENT_RECIPE_KNOWLEDGE_ACQUIRED,
             Self::CraftingProcessStarted { .. } => EVENT_CRAFTING_PROCESS_STARTED,

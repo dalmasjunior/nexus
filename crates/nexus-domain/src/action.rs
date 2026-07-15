@@ -10,6 +10,9 @@ pub const SAPLING_MATURATION_DELAY: u64 = 3;
 /// World Time units required to complete a shelter build Process.
 pub const SHELTER_BUILD_DELAY: u64 = 3;
 
+/// World Time units required to complete a tree harvest Process.
+pub const HARVEST_DELAY: u64 = 3;
+
 /// World Time units before an unpaid Debt defaults.
 pub const DEBT_DUE_DELAY: u64 = 3;
 
@@ -167,6 +170,15 @@ pub enum Action {
         /// External initiating Player when Client-authorized.
         initiated_by: Option<PlayerId>,
     },
+    /// Cancel an in-progress Harvest Process; the Tree remains.
+    CancelHarvestProcess {
+        /// Action identity.
+        action_id: ActionId,
+        /// Harvest Process to cancel.
+        process_id: EntityId,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
     /// Teach shelter Recipe Knowledge to another Entity (not mastery).
     TeachShelterRecipe {
         /// Action identity.
@@ -289,6 +301,7 @@ impl Action {
             | Self::LearnShelterRecipe { action_id, .. }
             | Self::StartBuildShelter { action_id, .. }
             | Self::CancelCraftingProcess { action_id, .. }
+            | Self::CancelHarvestProcess { action_id, .. }
             | Self::TeachShelterRecipe { action_id, .. }
             | Self::ObserveShelterBuild { action_id, .. }
             | Self::RegisterBuildersGuildPolicy { action_id, .. }

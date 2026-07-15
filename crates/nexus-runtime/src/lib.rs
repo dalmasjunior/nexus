@@ -45,8 +45,8 @@ mod tests {
         AccountId, ActionId, BoundaryId, EntityId, PlayerId, Revision, WorldId, WorldTime,
     };
     use nexus_domain::{
-        Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, RECIPE_SHELTER_V1, ReputationStance,
-        SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY, ScheduleStatus,
+        Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, HARVEST_DELAY, RECIPE_SHELTER_V1,
+        ReputationStance, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY, ScheduleStatus,
     };
     use nexus_events::{
         EVENT_CRAFTING_PROCESS_CANCELLED, EVENT_CRAFTING_PROCESS_COMPLETED,
@@ -693,6 +693,17 @@ mod tests {
                     initiated_by: None,
                 })
                 .expect("harvest")
+                .is_accepted()
+        );
+        let now = runtime.state().expect("state").clock.time.get();
+        let finish_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: finish_id,
+                    target: WorldTime::new(now + HARVEST_DELAY),
+                })
+                .expect("finish harvest")
                 .is_accepted()
         );
         let learn_id = runtime.next_action_id();
@@ -1355,6 +1366,17 @@ mod tests {
                     initiated_by: None,
                 })
                 .expect("harvest")
+                .is_accepted()
+        );
+        let now = runtime.state().expect("state").clock.time.get();
+        let finish_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: finish_id,
+                    target: WorldTime::new(now + HARVEST_DELAY),
+                })
+                .expect("finish harvest")
                 .is_accepted()
         );
         runtime

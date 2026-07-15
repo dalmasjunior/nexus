@@ -123,12 +123,41 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             *to_player_id,
             *entity_id,
         ),
+        DomainEvent::HarvestProcessStarted {
+            world_id,
+            process_id,
+            tree_id,
+            harvester_id,
+            wood_batch_id,
+            schedule_id,
+            completes_at,
+            boundary_id,
+        } => apply_harvest_started(
+            state,
+            event,
+            *world_id,
+            *process_id,
+            *tree_id,
+            *harvester_id,
+            *wood_batch_id,
+            *schedule_id,
+            *completes_at,
+            *boundary_id,
+        ),
+        DomainEvent::HarvestProcessCancelled {
+            world_id,
+            process_id,
+            schedule_id,
+            ..
+        } => apply_harvest_cancelled(state, event, *world_id, *process_id, *schedule_id),
         DomainEvent::TreeHarvested {
             world_id,
             tree_id,
             wood_batch_id,
             harvester_id,
             boundary_id,
+            process_id,
+            schedule_id,
             ..
         } => apply_tree_harvested(
             state,
@@ -138,6 +167,8 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             *wood_batch_id,
             *harvester_id,
             *boundary_id,
+            *process_id,
+            *schedule_id,
         ),
         DomainEvent::RecipeKnowledgeAcquired {
             world_id,
@@ -690,6 +721,87 @@ fn apply_control_transferred(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_harvest_started(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    process_id: nexus_core::EntityId,
+    tree_id: nexus_core::EntityId,
+    harvester_id: nexus_core::EntityId,
+    wood_batch_id: nexus_core::EntityId,
+    schedule_id: nexus_core::ScheduleId,
+    completes_at: nexus_core::WorldTime,
+    boundary_id: nexus_core::BoundaryId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if world.contains_entity(process_id) {
+        return Err(NexusError::Invariant("duplicate harvest process identity"));
+    }
+    if world.contains_entity(wood_batch_id) {
+        return Err(NexusError::Invariant("reserved wood batch already exists"));
+    }
+    let Some(tree) = world.entities.get(&tree_id) else {
+        return Err(NexusError::Invariant("harvest tree missing"));
+    };
+    if tree.kind != EntityKind::Tree {
+        return Err(NexusError::Invariant("harvest target is not a tree"));
+    }
+    if !world.contains_entity(harvester_id) {
+        return Err(NexusError::Invariant("harvester missing"));
+    }
+    world.entities.insert(
+        process_id,
+        EntityRecord::active(
+            process_id,
+            "harvest",
+            EntityKind::HarvestProcess,
+            boundary_id,
+        ),
+    );
+    world.schedules.insert(
+        schedule_id,
+        ScheduleRecord {
+            id: schedule_id,
+            due_at: completes_at,
+            kind: ScheduleKind::CompleteHarvest {
+                process_id,
+                tree_id,
+                harvester_id,
+                wood_batch_id,
+            },
+        },
+    );
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_harvest_cancelled(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    process_id: nexus_core::EntityId,
+    schedule_id: nexus_core::ScheduleId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    let process = world
+        .entities
+        .remove(&process_id)
+        .ok_or(NexusError::Invariant("cancelled harvest process missing"))?;
+    if process.kind != EntityKind::HarvestProcess {
+        return Err(NexusError::Invariant(
+            "cancelled entity is not a harvest process",
+        ));
+    }
+    world
+        .schedules
+        .remove(&schedule_id)
+        .ok_or(NexusError::Invariant("cancelled harvest schedule missing"))?;
+    touch(world, event);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply_tree_harvested(
     state: &mut Option<WorldState>,
     event: &EventRecord,
@@ -698,8 +810,24 @@ fn apply_tree_harvested(
     wood_batch_id: nexus_core::EntityId,
     harvester_id: nexus_core::EntityId,
     boundary_id: nexus_core::BoundaryId,
+    process_id: Option<nexus_core::EntityId>,
+    schedule_id: Option<nexus_core::ScheduleId>,
 ) -> NexusResult<()> {
     let world = require_world(state, world_id)?;
+    if let Some(process_id) = process_id {
+        let process = world
+            .entities
+            .remove(&process_id)
+            .ok_or(NexusError::Invariant("completed harvest process missing"))?;
+        if process.kind != EntityKind::HarvestProcess {
+            return Err(NexusError::Invariant(
+                "completed harvest entity is not a harvest process",
+            ));
+        }
+    }
+    if let Some(schedule_id) = schedule_id {
+        world.schedules.remove(&schedule_id);
+    }
     let tree = world
         .entities
         .remove(&tree_id)

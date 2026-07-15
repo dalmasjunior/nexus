@@ -41,17 +41,26 @@ rustup component add rustfmt clippy
 
 ## Como executar localmente
 
-Terminal 1:
+Terminal 1 (host):
 
 ```bash
 cargo run -p living-world
+# mundo novo: rm -rf data/living-world && cargo run -p living-world
 ```
 
-Terminal 2:
+Terminal 2 (Client = `traveler`):
 
 ```bash
 cargo run -p nexus-cli
 ```
+
+Terminal 3 opcional (segundo Client = `trader`, para teach/market):
+
+```bash
+cargo run -p nexus-cli
+```
+
+No boot o host garante Tree colhível, política Builders Guild e Entity `trader`.
 
 Variável `NEXUS_BIND` controla o endereço do host (padrão `127.0.0.1:7420`).
 
@@ -82,6 +91,7 @@ cargo build --workspace
 - `NEXUS_TICK_MS` — intervalo do ticker de World Time no host (`0` desliga)
 - `NEXUS_DATA_DIR` — diretório do journal durável (padrão `data/living-world`)
 - `NEXUS_CATCH_UP` — `0`/`none` desliga catch-up de downtime; padrão usa wall-clock com `NEXUS_TICK_MS`
+- `NEXUS_SNAPSHOT_EVERY` — commits entre Snapshots periódicos no ticker (padrão `50`; `0` desliga)
 
 ## Banco de dados
 

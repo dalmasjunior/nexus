@@ -2,11 +2,17 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use nexus_protocol::{
     ActionOutcome, ClientAction, ClientMessage, PROTOCOL_VERSION, QueryResultBody, ServerMessage,
     decode_line, encode_line,
 };
+
+/// How long the Client waits for a timed Process to settle via World Time.
+const TIMED_PROCESS_WAIT: Duration = Duration::from_secs(12);
+const TIMED_PROCESS_POLL: Duration = Duration::from_millis(250);
 
 /// Connected Client session against an authoritative World host.
 pub struct ClientSession {
@@ -173,16 +179,28 @@ impl ClientSession {
     }
 
     /// Submits a movement intention by Boundary name.
+    ///
+    /// Refreshes the projection cursor first: the host World Time ticker can
+    /// advance State revision while the Client is idle, which would otherwise
+    /// reject Move as a stale optimistic concurrency check.
     pub fn go(&mut self, destination: &str) -> std::io::Result<ActionOutcome> {
+        let _ = self.look()?;
         self.submit_action(ClientAction::Move {
             to_boundary: destination.into(),
             expected_revision: self.last_revision,
         })
     }
 
-    /// Harvests a Tree in the current Boundary.
-    pub fn harvest(&mut self) -> std::io::Result<ActionOutcome> {
-        self.submit_action(ClientAction::HarvestTree)
+    /// Harvests a Tree in the current Boundary (timed Process).
+    ///
+    /// When `tree_id` is `None`, the host selects the unique Tree in the Boundary.
+    pub fn harvest(&mut self, tree_id: Option<u64>) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::HarvestTree { tree_id })
+    }
+
+    /// Cancels an in-progress harvest Process.
+    pub fn cancel_harvest(&mut self) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::CancelHarvestProcess)
     }
 
     /// Learns the hardcoded shelter Recipe.
@@ -193,6 +211,41 @@ impl ClientSession {
     /// Starts a shelter build Process from carried wood.
     pub fn build_shelter(&mut self) -> std::io::Result<ActionOutcome> {
         self.submit_action(ClientAction::StartBuildShelter)
+    }
+
+    /// Polls projections until a Process containing `marker` appears and then leaves the Lens.
+    ///
+    /// Returns `true` when the Process settled; `false` on timeout while still active.
+    pub fn wait_until_process_absent(&mut self, marker: &str) -> std::io::Result<bool> {
+        let deadline = Instant::now() + TIMED_PROCESS_WAIT;
+        let mut saw_process = self
+            .last_projection
+            .as_deref()
+            .is_some_and(|text| process_section_contains(text, marker));
+
+        while !saw_process {
+            if Instant::now() >= deadline {
+                // Accepted Action never showed the Process — treat as already settled.
+                return Ok(true);
+            }
+            let text = self.look()?;
+            if process_section_contains(text, marker) {
+                saw_process = true;
+                break;
+            }
+            thread::sleep(TIMED_PROCESS_POLL);
+        }
+
+        loop {
+            let text = self.look()?;
+            if !process_section_contains(text, marker) {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            thread::sleep(TIMED_PROCESS_POLL);
+        }
     }
 
     /// Cancels an in-progress shelter build Process.
@@ -335,4 +388,24 @@ impl ClientSession {
         }
         decode_line(&line).map_err(std::io::Error::other)
     }
+}
+
+fn process_section_contains(text: &str, marker: &str) -> bool {
+    let mut in_processes = false;
+    for line in text.lines() {
+        if line == "processes:" {
+            in_processes = true;
+            continue;
+        }
+        if !in_processes {
+            continue;
+        }
+        if !(line.starts_with("  - ") || line.starts_with("    ")) {
+            break;
+        }
+        if line.contains(marker) {
+            return true;
+        }
+    }
+    false
 }

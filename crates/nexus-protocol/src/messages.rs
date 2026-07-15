@@ -80,8 +80,14 @@ pub enum ClientAction {
     },
     /// Revoke this Session Player's control of their controlled Entity.
     RevokeControl,
-    /// Harvest a Tree in the current Boundary into carried wood.
-    HarvestTree,
+    /// Harvest a Tree in the current Boundary (timed Process).
+    HarvestTree {
+        /// Optional Tree Entity identity; omit when exactly one Tree is here.
+        #[serde(default)]
+        tree_id: Option<u64>,
+    },
+    /// Cancel the controlled Entity's in-progress harvest Process.
+    CancelHarvestProcess,
     /// Learn the hardcoded shelter Recipe.
     LearnShelterRecipe,
     /// Start building a shelter from carried wood.

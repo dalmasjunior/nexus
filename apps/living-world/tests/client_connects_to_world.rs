@@ -285,12 +285,12 @@ fn player_control_survives_reconnect_and_revoke_blocks_move() {
 }
 
 #[test]
-fn second_player_without_grant_cannot_move_traveler() {
+fn second_player_is_granted_trader_for_co_op() {
     let host = spawn_host();
     let mut alice = Wire::connect(&host.address);
     let (_observer, _player, revision) = open_session(&mut alice, "alice", None, None);
 
-    // First Player claims the traveler via auto-grant.
+    // First Player claims traveler via auto-grant.
     alice.send(&ClientMessage::ActionSubmit {
         action_id: 1,
         action: ClientAction::Move {
@@ -307,20 +307,37 @@ fn second_player_without_grant_cannot_move_traveler() {
     ));
     let _ = alice.recv();
 
+    // Second Player receives the seeded trader and can act independently.
     let mut bob = Wire::connect(&host.address);
     let (_observer, _player, revision) = open_session(&mut bob, "bob", None, None);
+    bob.send(&ClientMessage::QueryExecute {
+        query_id: 1,
+        query: "look".into(),
+        action_id: None,
+    });
+    let ServerMessage::QueryResult { result, .. } = bob.recv() else {
+        panic!("expected look result");
+    };
+    let QueryResultBody::Projection { text, .. } = result else {
+        panic!("expected projection body");
+    };
+    assert!(
+        text.contains("trader"),
+        "second Client should embody trader, got:\n{text}"
+    );
+
     bob.send(&ClientMessage::ActionSubmit {
         action_id: 1,
         action: ClientAction::Move {
-            to_boundary: "village".into(),
+            to_boundary: "forest".into(),
             expected_revision: revision,
         },
     });
-    let ServerMessage::ActionResult { outcome, .. } = bob.recv() else {
-        panic!("expected action result");
-    };
     assert!(matches!(
-        outcome,
-        ActionOutcome::Rejected { reason } if reason.contains("control")
+        bob.recv(),
+        ServerMessage::ActionResult {
+            outcome: ActionOutcome::Accepted,
+            ..
+        }
     ));
 }

@@ -27,6 +27,17 @@ pub enum ScheduleKind {
         /// Recipe identity for provenance.
         recipe_id: String,
     },
+    /// Reevaluate whether a Harvest Process should complete.
+    CompleteHarvest {
+        /// Harvest Process Entity under evaluation.
+        process_id: EntityId,
+        /// Tree being harvested.
+        tree_id: EntityId,
+        /// Harvester Entity.
+        harvester_id: EntityId,
+        /// Reserved WoodBatch identity produced only on completion.
+        wood_batch_id: EntityId,
+    },
     /// Reevaluate whether a Debt has defaulted.
     DebtDue {
         /// Debt Entity under evaluation.

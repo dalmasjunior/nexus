@@ -23,6 +23,8 @@ pub enum EntityKind {
     WoodBatch,
     /// In-progress crafting Process (Milestone 9).
     CraftingProcess,
+    /// In-progress harvest Process (timed gathering).
+    HarvestProcess,
     /// Persistent crafted shelter output (Milestone 9).
     Shelter,
     /// Open Market barter Offer (Milestone 12).

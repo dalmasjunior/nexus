@@ -13,13 +13,14 @@ mod player;
 mod reduce;
 mod reputation;
 mod schedule;
+mod serde_maps;
 mod snapshot;
 mod state;
 mod world;
 
 pub use action::{
-    Action, DEBT_DUE_DELAY, RECIPE_SHELTER_V1, REQUESTED_KIND_WOOD, SAPLING_MATURATION_DELAY,
-    SHELTER_BUILD_DELAY,
+    Action, DEBT_DUE_DELAY, HARVEST_DELAY, RECIPE_SHELTER_V1, REQUESTED_KIND_WOOD,
+    SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY,
 };
 pub use entity::{EntityKind, EntityLifecycle, EntityRecord};
 pub use knowledge::{KnowledgeSource, shelter_quality_from_practice};
