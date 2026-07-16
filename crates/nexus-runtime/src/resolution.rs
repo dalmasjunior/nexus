@@ -9,11 +9,13 @@ use nexus_core::{
     PersonaId, PlayerId, Revision, ScheduleId, SnapshotId, StreamId, WorldId, WorldTime,
 };
 use nexus_domain::{
-    Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, FOREST_REGROWTH_DELAY, FOREST_TREE_TARGET,
-    HARVEST_DELAY, Lens, RECIPE_SHELTER_V1, REQUESTED_KIND_WOOD, ReputationPolicy,
-    ReputationProjection, ReputationStance, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY,
-    ScheduleKind, ScheduleRecord, ScheduleStatus, SnapshotRecord, WorldState, apply_event,
-    rebuild_from_snapshot, rebuild_world, shelter_quality_from_practice,
+    Action, CREATURE_FOREST_WOLF, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, FOREST_REGROWTH_DELAY,
+    FOREST_TREE_TARGET, HARVEST_DELAY, Lens, RECIPE_SHELTER_V1, REQUESTED_KIND_WOOD,
+    ReputationPolicy, ReputationProjection, ReputationStance, SAPLING_MATURATION_DELAY,
+    SHELTER_BUILD_DELAY, ScheduleKind, ScheduleRecord, ScheduleStatus, SnapshotRecord,
+    TRAVELER_MAX_HEALTH, WOLF_ATTACK_COOLDOWN, WOLF_ATTACK_DAMAGE, WOLF_MAX_ALIVE, WOLF_MAX_HEALTH,
+    WOLF_RESPAWN_DELAY, WorldState, apply_event, rebuild_from_snapshot, rebuild_world,
+    shelter_quality_from_practice,
 };
 use nexus_events::{
     AppendBatch, DomainEvent, EventJournal, EventRecord, EventStore, PersistedActionOutcome,
@@ -133,9 +135,7 @@ impl Runtime {
             let standing = state
                 .entities
                 .values()
-                .filter(|entity| {
-                    matches!(entity.kind, EntityKind::Tree | EntityKind::Sapling)
-                })
+                .filter(|entity| matches!(entity.kind, EntityKind::Tree | EntityKind::Sapling))
                 .count();
             if standing >= minimum {
                 break;
@@ -180,6 +180,48 @@ impl Runtime {
     #[must_use]
     pub const fn forest_tree_target() -> usize {
         FOREST_TREE_TARGET
+    }
+
+    /// Ensures one forest wolf Creature exists (or a respawn is already pending).
+    pub fn ensure_forest_creature(&mut self) -> NexusResult<()> {
+        let Some(state) = self.state.as_ref() else {
+            return Ok(());
+        };
+        let alive = state
+            .entities
+            .values()
+            .filter(|entity| entity.kind == EntityKind::Creature)
+            .count();
+        if alive >= WOLF_MAX_ALIVE {
+            return Ok(());
+        }
+        let pending_respawn = state.schedules.values().any(|schedule| {
+            matches!(
+                &schedule.kind,
+                ScheduleKind::CreatureRespawn { definition_id, .. }
+                    if definition_id == CREATURE_FOREST_WOLF
+            )
+        });
+        if pending_respawn {
+            return Ok(());
+        }
+        let Some(forest) = state.boundary_by_name("forest") else {
+            return Err(NexusError::Persistence(
+                "ensure forest creature: forest boundary missing".into(),
+            ));
+        };
+        let boundary_id = forest.id;
+        let action_id = self.next_action_id();
+        match self.submit(Action::SpawnCreature {
+            action_id,
+            definition_id: CREATURE_FOREST_WOLF.into(),
+            boundary_id,
+        })? {
+            ActionResult::Accepted(_) | ActionResult::Duplicate(_) => Ok(()),
+            ActionResult::Rejected { reason } => Err(NexusError::Persistence(format!(
+                "ensure forest creature rejected: {reason}"
+            ))),
+        }
     }
 
     /// Ensures a second village Traveler (`trader`) exists for teach/market playtests.
@@ -262,11 +304,23 @@ impl Runtime {
                         .max(forest_id.get() + 1);
                 }
                 DomainEvent::EntityCreated { entity_id, .. }
-                | DomainEvent::SaplingPlanted { entity_id, .. } => {
+                | DomainEvent::SaplingPlanted { entity_id, .. }
+                | DomainEvent::CreatureSpawned { entity_id, .. } => {
                     next_entity_id = next_entity_id.max(entity_id.get() + 1);
                     if let DomainEvent::SaplingPlanted { schedule_id, .. } = &event.payload {
                         next_schedule_id = next_schedule_id.max(schedule_id.get() + 1);
                     }
+                }
+                DomainEvent::LootGenerated { batch_id, .. } => {
+                    next_entity_id = next_entity_id.max(batch_id.get() + 1);
+                }
+                DomainEvent::CreatureRespawnScheduled {
+                    schedule_id,
+                    entity_id,
+                    ..
+                } => {
+                    next_schedule_id = next_schedule_id.max(schedule_id.get() + 1);
+                    next_entity_id = next_entity_id.max(entity_id.get() + 1);
                 }
                 DomainEvent::HarvestProcessStarted {
                     process_id,
@@ -750,6 +804,21 @@ impl Runtime {
                 payer_id,
                 initiated_by,
             } => self.resolve_repay_debt(action_id, debt_id, payer_id, initiated_by),
+            Action::SpawnCreature {
+                action_id,
+                definition_id,
+                boundary_id,
+            } => self.resolve_spawn_creature(action_id, definition_id, boundary_id),
+            Action::DespawnCreature {
+                action_id,
+                entity_id,
+            } => self.resolve_despawn_creature(action_id, entity_id),
+            Action::Attack {
+                action_id,
+                attacker_id,
+                target_id,
+                initiated_by,
+            } => self.resolve_attack(action_id, attacker_id, target_id, initiated_by),
         }
     }
 
@@ -831,7 +900,7 @@ impl Runtime {
         let Some(entity) = world.entities.get(&entity_id) else {
             return self.reject(action_id, "entity does not exist");
         };
-        if entity.kind != EntityKind::Traveler {
+        if !matches!(entity.kind, EntityKind::Traveler | EntityKind::Creature) {
             return self.reject(action_id, "entity cannot move");
         }
         if !world.boundaries.contains_key(&to_boundary_id) {
@@ -1307,7 +1376,8 @@ impl Runtime {
                     ScheduleKind::MatureSapling { .. }
                     | ScheduleKind::DebtDue { .. }
                     | ScheduleKind::CompleteHarvest { .. }
-                    | ScheduleKind::RegrowForest { .. } => false,
+                    | ScheduleKind::RegrowForest { .. }
+                    | ScheduleKind::CreatureRespawn { .. } => false,
                 })
             else {
                 return self.reject(action_id, "process schedule missing");
@@ -1649,6 +1719,195 @@ impl Runtime {
                 creditor_id: debt.creditor_id,
             },
         ];
+        let accepted = self.commit_many(action_id, world_id, payloads)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_spawn_creature(
+        &mut self,
+        action_id: ActionId,
+        definition_id: String,
+        boundary_id: BoundaryId,
+    ) -> NexusResult<ActionResult> {
+        if definition_id != CREATURE_FOREST_WOLF {
+            return self.reject(action_id, "unknown creature definition");
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        if !world.boundaries.contains_key(&boundary_id) {
+            return self.reject(action_id, "boundary does not exist");
+        }
+        let alive = world
+            .entities
+            .values()
+            .filter(|entity| entity.kind == EntityKind::Creature)
+            .count();
+        if alive >= WOLF_MAX_ALIVE {
+            return self.reject(action_id, "creature population limit reached");
+        }
+        let world_id = world.world_id();
+        let entity_id = EntityId::new(self.allocate_entity_id());
+        let payload = DomainEvent::CreatureSpawned {
+            world_id,
+            entity_id,
+            definition_id,
+            name: "wolf".into(),
+            boundary_id,
+            max_health: WOLF_MAX_HEALTH,
+            completes_schedule_id: None,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    fn resolve_despawn_creature(
+        &mut self,
+        action_id: ActionId,
+        entity_id: EntityId,
+    ) -> NexusResult<ActionResult> {
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        let Some(entity) = world.entities.get(&entity_id) else {
+            return self.reject(action_id, "entity does not exist");
+        };
+        if entity.kind != EntityKind::Creature {
+            return self.reject(action_id, "entity is not a creature");
+        }
+        let world_id = world.world_id();
+        let payload = DomainEvent::CreatureDespawned {
+            world_id,
+            entity_id,
+        };
+        let accepted = self.commit(action_id, world_id, payload)?;
+        Ok(ActionResult::Accepted(accepted))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn resolve_attack(
+        &mut self,
+        action_id: ActionId,
+        attacker_id: EntityId,
+        target_id: EntityId,
+        initiated_by: Option<PlayerId>,
+    ) -> NexusResult<ActionResult> {
+        if attacker_id == target_id {
+            return self.reject(action_id, "cannot attack self");
+        }
+        if let Some(rejected) = self.require_control(initiated_by, attacker_id) {
+            return Ok(rejected);
+        }
+        let Some(world) = self.state.as_ref() else {
+            return self.reject(action_id, "world does not exist");
+        };
+        let Some(attacker) = world.entities.get(&attacker_id) else {
+            return self.reject(action_id, "attacker does not exist");
+        };
+        let Some(target) = world.entities.get(&target_id) else {
+            return self.reject(action_id, "target does not exist");
+        };
+        if attacker.boundary_id != target.boundary_id {
+            return self.reject(action_id, "target is out of range");
+        }
+        let can_fight = matches!(
+            (attacker.kind, target.kind),
+            (EntityKind::Creature, EntityKind::Traveler)
+                | (EntityKind::Traveler, EntityKind::Creature)
+        );
+        if !can_fight {
+            return self.reject(action_id, "invalid attack pairing");
+        }
+        let now = world.clock.time;
+        let damage = if attacker.kind == EntityKind::Creature {
+            let Some(record) = world.creature_records.get(&attacker_id) else {
+                return self.reject(action_id, "creature record missing");
+            };
+            if let Some(last) = record.last_attack_at {
+                if now.get().saturating_sub(last.get()) < WOLF_ATTACK_COOLDOWN {
+                    return self.reject(action_id, "attack on cooldown");
+                }
+            }
+            WOLF_ATTACK_DAMAGE
+        } else {
+            1
+        };
+        let health_before = if target.kind == EntityKind::Creature {
+            world
+                .creature_records
+                .get(&target_id)
+                .map_or(0, |record| record.health)
+        } else {
+            world
+                .health
+                .get(&target_id)
+                .copied()
+                .unwrap_or(TRAVELER_MAX_HEALTH)
+        };
+        if health_before == 0 {
+            return self.reject(action_id, "target is already defeated");
+        }
+        let health_after = health_before.saturating_sub(damage);
+        let world_id = world.world_id();
+        let boundary_id = attacker.boundary_id;
+        let target_kind = target.kind;
+        let lethal_creature = target_kind == EntityKind::Creature && health_after == 0;
+        let definition_id = world.creature_records.get(&target_id).map_or_else(
+            || CREATURE_FOREST_WOLF.into(),
+            |record| record.definition_id.clone(),
+        );
+        let spawn_boundary = world
+            .creature_records
+            .get(&target_id)
+            .map_or(boundary_id, |record| record.spawn_boundary_id);
+        let mut payloads = vec![
+            DomainEvent::AttackResolved {
+                world_id,
+                attacker_id,
+                target_id,
+                boundary_id,
+                damage,
+            },
+            DomainEvent::DamageApplied {
+                world_id,
+                target_id,
+                attacker_id,
+                damage,
+                health_after,
+            },
+        ];
+        if lethal_creature {
+            let loot_id = EntityId::new(self.allocate_entity_id());
+            let schedule_id = ScheduleId::new(self.allocate_schedule_id());
+            let respawn_entity_id = EntityId::new(self.allocate_entity_id());
+            let due_at = WorldTime::new(now.get() + WOLF_RESPAWN_DELAY);
+            payloads.push(DomainEvent::CreatureDied {
+                world_id,
+                entity_id: target_id,
+                killer_id: attacker_id,
+                boundary_id,
+            });
+            payloads.push(DomainEvent::LootGenerated {
+                world_id,
+                batch_id: loot_id,
+                name: "pelt".into(),
+                holder_id: attacker_id,
+                boundary_id,
+                source_creature_id: target_id,
+            });
+            payloads.push(DomainEvent::CreatureDespawned {
+                world_id,
+                entity_id: target_id,
+            });
+            payloads.push(DomainEvent::CreatureRespawnScheduled {
+                world_id,
+                schedule_id,
+                definition_id,
+                boundary_id: spawn_boundary,
+                entity_id: respawn_entity_id,
+                due_at,
+            });
+        }
         let accepted = self.commit_many(action_id, world_id, payloads)?;
         Ok(ActionResult::Accepted(accepted))
     }
@@ -2353,6 +2612,49 @@ fn evaluate_schedule(
                     schedule_id: schedule.id,
                     reason: "debt no longer present".into(),
                 },
+            }
+        }
+        ScheduleKind::CreatureRespawn {
+            definition_id,
+            boundary_id,
+            entity_id,
+        } => {
+            let Some(world) = world else {
+                return DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "world missing".into(),
+                };
+            };
+            if !world.boundaries.contains_key(boundary_id) {
+                return DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "respawn boundary missing".into(),
+                };
+            }
+            if world.contains_entity(*entity_id) {
+                return DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "reserved creature identity already exists".into(),
+                };
+            }
+            if definition_id != CREATURE_FOREST_WOLF {
+                return DomainEvent::ScheduleVoided {
+                    world_id,
+                    schedule_id: schedule.id,
+                    reason: "unknown creature definition".into(),
+                };
+            }
+            DomainEvent::CreatureSpawned {
+                world_id,
+                entity_id: *entity_id,
+                definition_id: definition_id.clone(),
+                name: "wolf".into(),
+                boundary_id: *boundary_id,
+                max_health: WOLF_MAX_HEALTH,
+                completes_schedule_id: Some(schedule.id),
             }
         }
     }

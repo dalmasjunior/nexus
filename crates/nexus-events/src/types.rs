@@ -72,6 +72,20 @@ pub const EVENT_DEBT_CREATED: &str = "market.debt_created";
 pub const EVENT_DEBT_REPAID: &str = "market.debt_repaid";
 /// Stable type name for [`DomainEvent::DebtDefaulted`].
 pub const EVENT_DEBT_DEFAULTED: &str = "market.debt_defaulted";
+/// Stable type name for [`DomainEvent::CreatureSpawned`].
+pub const EVENT_CREATURE_SPAWNED: &str = "creature.spawned";
+/// Stable type name for [`DomainEvent::AttackResolved`].
+pub const EVENT_ATTACK_RESOLVED: &str = "combat.attack_resolved";
+/// Stable type name for [`DomainEvent::DamageApplied`].
+pub const EVENT_DAMAGE_APPLIED: &str = "combat.damage_applied";
+/// Stable type name for [`DomainEvent::CreatureDied`].
+pub const EVENT_CREATURE_DIED: &str = "creature.died";
+/// Stable type name for [`DomainEvent::LootGenerated`].
+pub const EVENT_LOOT_GENERATED: &str = "creature.loot_generated";
+/// Stable type name for [`DomainEvent::CreatureDespawned`].
+pub const EVENT_CREATURE_DESPAWNED: &str = "creature.despawned";
+/// Stable type name for [`DomainEvent::CreatureRespawnScheduled`].
+pub const EVENT_CREATURE_RESPAWN_SCHEDULED: &str = "creature.respawn_scheduled";
 
 /// Payload schema version for Event envelopes.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
@@ -515,6 +529,98 @@ pub enum DomainEvent {
         /// Unpaid batch identity.
         owed_batch_id: EntityId,
     },
+    /// A Creature was materialized from a definition.
+    CreatureSpawned {
+        /// World identity.
+        world_id: WorldId,
+        /// Creature Entity identity.
+        entity_id: EntityId,
+        /// Definition identity.
+        definition_id: String,
+        /// Display name.
+        name: String,
+        /// Spawn Boundary.
+        boundary_id: BoundaryId,
+        /// Maximum health.
+        max_health: u32,
+        /// When set, completes a prior respawn schedule.
+        #[serde(default)]
+        completes_schedule_id: Option<ScheduleId>,
+    },
+    /// An Attack Action was validated and resolved.
+    AttackResolved {
+        /// World identity.
+        world_id: WorldId,
+        /// Attacking Entity.
+        attacker_id: EntityId,
+        /// Target Entity.
+        target_id: EntityId,
+        /// Boundary where the Attack occurred.
+        boundary_id: BoundaryId,
+        /// Damage amount applied next.
+        damage: u32,
+    },
+    /// Damage was applied to a target Entity.
+    DamageApplied {
+        /// World identity.
+        world_id: WorldId,
+        /// Damaged Entity.
+        target_id: EntityId,
+        /// Attacking Entity.
+        attacker_id: EntityId,
+        /// Damage amount.
+        damage: u32,
+        /// Remaining health after damage.
+        health_after: u32,
+    },
+    /// A Creature reached zero health.
+    CreatureDied {
+        /// World identity.
+        world_id: WorldId,
+        /// Dead Creature.
+        entity_id: EntityId,
+        /// Killer Entity, if any.
+        killer_id: EntityId,
+        /// Boundary where death occurred.
+        boundary_id: BoundaryId,
+    },
+    /// Simple loot was generated from a Creature death.
+    LootGenerated {
+        /// World identity.
+        world_id: WorldId,
+        /// Loot batch Entity identity.
+        batch_id: EntityId,
+        /// Display name for the batch.
+        name: String,
+        /// Holder Entity (killer) when present.
+        holder_id: EntityId,
+        /// Boundary of the loot.
+        boundary_id: BoundaryId,
+        /// Dead Creature that produced the loot.
+        source_creature_id: EntityId,
+    },
+    /// A Creature Entity was removed from Reality.
+    CreatureDespawned {
+        /// World identity.
+        world_id: WorldId,
+        /// Removed Creature.
+        entity_id: EntityId,
+    },
+    /// A Creature respawn was scheduled after death.
+    CreatureRespawnScheduled {
+        /// World identity.
+        world_id: WorldId,
+        /// Schedule identity.
+        schedule_id: ScheduleId,
+        /// Definition to respawn.
+        definition_id: String,
+        /// Boundary for the new Creature.
+        boundary_id: BoundaryId,
+        /// Reserved Entity identity for the new Creature.
+        entity_id: EntityId,
+        /// Due World Time.
+        due_at: WorldTime,
+    },
 }
 
 fn default_knowledge_source() -> String {
@@ -569,6 +675,13 @@ impl DomainEvent {
             Self::DebtCreated { .. } => EVENT_DEBT_CREATED,
             Self::DebtRepaid { .. } => EVENT_DEBT_REPAID,
             Self::DebtDefaulted { .. } => EVENT_DEBT_DEFAULTED,
+            Self::CreatureSpawned { .. } => EVENT_CREATURE_SPAWNED,
+            Self::AttackResolved { .. } => EVENT_ATTACK_RESOLVED,
+            Self::DamageApplied { .. } => EVENT_DAMAGE_APPLIED,
+            Self::CreatureDied { .. } => EVENT_CREATURE_DIED,
+            Self::LootGenerated { .. } => EVENT_LOOT_GENERATED,
+            Self::CreatureDespawned { .. } => EVENT_CREATURE_DESPAWNED,
+            Self::CreatureRespawnScheduled { .. } => EVENT_CREATURE_RESPAWN_SCHEDULED,
         }
     }
 }

@@ -121,6 +121,11 @@ pub enum ClientAction {
         /// Debt Entity identity.
         debt_id: u64,
     },
+    /// Attack a Creature (or other combatant) in the same Boundary.
+    Attack {
+        /// Target Entity identity.
+        target_id: u64,
+    },
 }
 
 /// Messages sent by the runtime to Clients.

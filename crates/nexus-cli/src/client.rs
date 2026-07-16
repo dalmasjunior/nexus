@@ -218,22 +218,22 @@ impl ClientSession {
     /// Returns `true` when the Process settled; `false` on timeout while still active.
     pub fn wait_until_process_absent(&mut self, marker: &str) -> std::io::Result<bool> {
         let deadline = Instant::now() + TIMED_PROCESS_WAIT;
-        let mut saw_process = self
+        let saw_cached = self
             .last_projection
             .as_deref()
             .is_some_and(|text| process_section_contains(text, marker));
-
-        while !saw_process {
-            if Instant::now() >= deadline {
-                // Accepted Action never showed the Process — treat as already settled.
-                return Ok(true);
+        if !saw_cached {
+            loop {
+                if Instant::now() >= deadline {
+                    // Accepted Action never showed the Process — treat as already settled.
+                    return Ok(true);
+                }
+                let text = self.look()?;
+                if process_section_contains(text, marker) {
+                    break;
+                }
+                thread::sleep(TIMED_PROCESS_POLL);
             }
-            let text = self.look()?;
-            if process_section_contains(text, marker) {
-                saw_process = true;
-                break;
-            }
-            thread::sleep(TIMED_PROCESS_POLL);
         }
 
         loop {
@@ -285,6 +285,34 @@ impl ClientSession {
     /// Repays an outstanding Debt.
     pub fn repay_debt(&mut self, debt_id: u64) -> std::io::Result<ActionOutcome> {
         self.submit_action(ClientAction::RepayDebt { debt_id })
+    }
+
+    /// Attacks a target Entity in the same Boundary (C1 combat).
+    pub fn strike(&mut self, target_id: u64) -> std::io::Result<ActionOutcome> {
+        self.submit_action(ClientAction::Attack { target_id })
+    }
+
+    /// Repeatedly strikes a target until it is gone or an Attack is rejected.
+    pub fn fight(&mut self, target_id: u64) -> std::io::Result<Vec<ActionOutcome>> {
+        let mut outcomes = Vec::new();
+        for _ in 0..8 {
+            let outcome = self.strike(target_id)?;
+            let done = matches!(&outcome, ActionOutcome::Rejected { .. });
+            outcomes.push(outcome);
+            if done {
+                break;
+            }
+            // Refresh Lens so the Client sees health / despawn between blows.
+            let _ = self.look()?;
+            if self
+                .last_projection()
+                .is_some_and(|text| !text.contains(&format!("#{target_id}")))
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(outcomes)
     }
 
     fn submit_action(&mut self, action: ClientAction) -> std::io::Result<ActionOutcome> {

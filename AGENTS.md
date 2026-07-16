@@ -60,7 +60,7 @@ Terminal 3 opcional (segundo Client = `trader`, para teach/market):
 cargo run -p nexus-cli
 ```
 
-No boot o host garante pelo menos 2 Trees colhíveis (`FOREST_TREE_TARGET`), política Builders Guild e Entity `trader`.
+No boot o host garante pelo menos 2 Trees colhíveis (`FOREST_TREE_TARGET`), Creature `forest_wolf`, política Builders Guild e Entity `trader`.
 
 Variável `NEXUS_BIND` controla o endereço do host (padrão `127.0.0.1:7420`).
 
@@ -122,6 +122,8 @@ Nenhuma no slice atual.
 - Skills M10: qualidade de Shelter deriva de prática (contagem de completes); Teach/Observe concedem Knowledge sem mastery
 - Reputation M11: Builders Guild projeta stance a partir de Events (Unknown ≠ neutro); notas privadas fora da Lens pública
 - Market M12: Offer barter WoodBatch↔WoodBatch no village; Debt diferido + `DebtDefaulted` como evidência de reputação; sem moeda
+- Creatures C0/C1: Controller host propõe Actions (`initiated_by: None`); combate com alcance = mesma Boundary; morte → loot → respawn (atalho de gameplay)
+- Direção futura (não no slice atual): criaturas sem respawn automático; serviços separados para inteligência/fauna e para biomas/populações, propondo spawns via Actions ordinárias — mundo vivo, não slot de monstro
 - Sem dependências gráficas no runtime
 
 ## Padrões de código

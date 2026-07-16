@@ -602,6 +602,39 @@ impl SqliteEventJournal {
                     event.commit_position,
                 )?;
             }
+            DomainEvent::CreatureRespawnScheduled {
+                world_id,
+                schedule_id,
+                definition_id,
+                boundary_id,
+                entity_id,
+                due_at,
+            } => {
+                let kind = ScheduleKind::CreatureRespawn {
+                    definition_id: definition_id.clone(),
+                    boundary_id: *boundary_id,
+                    entity_id: *entity_id,
+                };
+                Self::insert_pending_schedule(
+                    tx,
+                    *schedule_id,
+                    *world_id,
+                    *due_at,
+                    &kind,
+                    event.commit_position,
+                )?;
+            }
+            DomainEvent::CreatureSpawned {
+                completes_schedule_id: Some(schedule_id),
+                ..
+            } => {
+                Self::set_schedule_status(
+                    tx,
+                    *schedule_id,
+                    ScheduleStatus::Completed,
+                    event.commit_position,
+                )?;
+            }
             DomainEvent::SaplingMatured { schedule_id, .. }
             | DomainEvent::CraftingProcessCompleted { schedule_id, .. }
             | DomainEvent::DebtDefaulted { schedule_id, .. } => {

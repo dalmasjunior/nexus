@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod action;
+mod creature;
 mod entity;
 mod knowledge;
 mod market;
@@ -19,9 +20,12 @@ mod state;
 mod world;
 
 pub use action::{
-    Action, DEBT_DUE_DELAY, FOREST_REGROWTH_DELAY, FOREST_TREE_TARGET, HARVEST_DELAY,
-    RECIPE_SHELTER_V1, REQUESTED_KIND_WOOD, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY,
+    Action, CREATURE_FOREST_WOLF, DEBT_DUE_DELAY, FOREST_REGROWTH_DELAY, FOREST_TREE_TARGET,
+    HARVEST_DELAY, RECIPE_SHELTER_V1, REQUESTED_KIND_WOOD, SAPLING_MATURATION_DELAY,
+    SHELTER_BUILD_DELAY, TRAVELER_MAX_HEALTH, WOLF_ATTACK_COOLDOWN, WOLF_ATTACK_DAMAGE,
+    WOLF_MAX_ALIVE, WOLF_MAX_HEALTH, WOLF_RESPAWN_DELAY,
 };
+pub use creature::CreatureRecord;
 pub use entity::{EntityKind, EntityLifecycle, EntityRecord};
 pub use knowledge::{KnowledgeSource, shelter_quality_from_practice};
 pub use market::{DebtRecord, MarketOfferRecord};

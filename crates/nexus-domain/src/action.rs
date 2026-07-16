@@ -31,6 +31,27 @@ pub const RECIPE_SHELTER_V1: &str = "shelter_v1";
 /// Requested barter kind token for WoodBatch Offers.
 pub const REQUESTED_KIND_WOOD: &str = "WoodBatch";
 
+/// Hardcoded forest wolf definition identity (C1).
+pub const CREATURE_FOREST_WOLF: &str = "forest_wolf";
+
+/// Maximum health for [`CREATURE_FOREST_WOLF`].
+pub const WOLF_MAX_HEALTH: u32 = 3;
+
+/// Damage dealt by [`CREATURE_FOREST_WOLF`] Attacks.
+pub const WOLF_ATTACK_DAMAGE: u32 = 1;
+
+/// World Time ticks between Creature Attacks.
+pub const WOLF_ATTACK_COOLDOWN: u64 = 2;
+
+/// World Time ticks before a dead wolf respawns.
+pub const WOLF_RESPAWN_DELAY: u64 = 5;
+
+/// Maximum concurrent alive Creatures of the forest wolf definition.
+pub const WOLF_MAX_ALIVE: usize = 1;
+
+/// Default maximum health for Traveler Entities.
+pub const TRAVELER_MAX_HEALTH: u32 = 5;
+
 /// Requested changes submitted to Resolution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -287,6 +308,33 @@ pub enum Action {
         /// External initiating Player when Client-authorized.
         initiated_by: Option<PlayerId>,
     },
+    /// Spawn a Creature from a hardcoded definition into a Boundary.
+    SpawnCreature {
+        /// Action identity.
+        action_id: ActionId,
+        /// Definition identity (for example [`CREATURE_FOREST_WOLF`]).
+        definition_id: String,
+        /// Boundary where the Creature appears.
+        boundary_id: BoundaryId,
+    },
+    /// Remove a living Creature without death/loot (system cleanup).
+    DespawnCreature {
+        /// Action identity.
+        action_id: ActionId,
+        /// Creature to remove.
+        entity_id: EntityId,
+    },
+    /// Attack a target Entity in the same Boundary.
+    Attack {
+        /// Action identity.
+        action_id: ActionId,
+        /// Attacking Entity (Traveler or Creature).
+        attacker_id: EntityId,
+        /// Target Entity.
+        target_id: EntityId,
+        /// External initiating Player when Client-authorized.
+        initiated_by: Option<PlayerId>,
+    },
 }
 
 impl Action {
@@ -319,7 +367,10 @@ impl Action {
             | Self::CreateBarterOffer { action_id, .. }
             | Self::AcceptOffer { action_id, .. }
             | Self::CancelOffer { action_id, .. }
-            | Self::RepayDebt { action_id, .. } => *action_id,
+            | Self::RepayDebt { action_id, .. }
+            | Self::SpawnCreature { action_id, .. }
+            | Self::DespawnCreature { action_id, .. }
+            | Self::Attack { action_id, .. } => *action_id,
         }
     }
 }

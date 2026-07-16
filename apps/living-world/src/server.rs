@@ -18,6 +18,8 @@ use nexus_protocol::{
 use nexus_runtime::{ActionResult, Runtime, StoredActionOutcome};
 use tracing::{info, warn};
 
+use crate::creature_controller::CreatureController;
+
 /// Boots or restores a durable playable World and accepts Client connections forever.
 pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     let journal_path = std::path::Path::new(data_dir).join("events.sqlite");
@@ -40,10 +42,14 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     runtime
         .ensure_village_trader()
         .map_err(|error| std::io::Error::other(error.to_string()))?;
+    runtime
+        .ensure_forest_creature()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
     log_world_ready(&runtime);
     let state = Arc::new(Mutex::new(WorldHost {
         runtime,
         active_players: HashSet::new(),
+        creatures: CreatureController::default(),
     }));
     spawn_world_ticker(Arc::clone(&state));
     let listener = TcpListener::bind(bind)?;
@@ -73,6 +79,8 @@ struct WorldHost {
     runtime: Runtime,
     /// Players with an open Session on this process (not durable).
     active_players: HashSet<PlayerId>,
+    /// Ephemeral Creature Controllers (not durable).
+    creatures: CreatureController,
 }
 
 struct SessionContext {
@@ -118,6 +126,10 @@ fn spawn_world_ticker(host: Arc<Mutex<WorldHost>>) {
                 Ok(_) => {}
                 Err(error) => warn!(%error, "world tick failed"),
             }
+            let active = host.active_players.clone();
+            let mut creatures = std::mem::take(&mut host.creatures);
+            creatures.step(&mut host.runtime, &active);
+            host.creatures = creatures;
         }
     });
 }
@@ -337,6 +349,9 @@ fn dispatch(
                 }
                 ClientAction::RepayDebt { debt_id } => {
                     submit_repay_debt(host, observer, player, action_id, debt_id)
+                }
+                ClientAction::Attack { target_id } => {
+                    submit_attack(host, observer, player, action_id, target_id)
                 }
             };
             send(
@@ -600,6 +615,11 @@ fn log_world_ready(runtime: &Runtime) {
         .values()
         .filter(|entity| entity.kind == EntityKind::Traveler)
         .count();
+    let creatures = state
+        .entities
+        .values()
+        .filter(|entity| entity.kind == EntityKind::Creature)
+        .count();
     let guild = state.reputation_policies.contains_key("builders_guild");
     info!(
         world = %state.metadata.name,
@@ -607,6 +627,7 @@ fn log_world_ready(runtime: &Runtime) {
         world_time = state.clock.time.get(),
         travelers,
         trees,
+        creatures,
         builders_guild = guild,
         "playable World ready (village ↔ forest)"
     );
@@ -1130,6 +1151,40 @@ fn submit_repay_debt(
         action_id: host.runtime.next_action_id(),
         debt_id: EntityId::new(debt_id),
         payer_id: debtor_entity,
+        initiated_by: Some(player_id),
+    };
+    let outcome = submit_action(&mut host, action);
+    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+}
+
+fn submit_attack(
+    host: &Mutex<WorldHost>,
+    observer_id: ObserverId,
+    player_id: PlayerId,
+    client_action_id: u64,
+    target_id: u64,
+) -> ActionOutcome {
+    let mut host = host.lock().expect("host lock");
+    if let Ok(Some(existing)) = host
+        .runtime
+        .observer_action_outcome(observer_id, client_action_id)
+    {
+        return stored_to_wire(existing);
+    }
+    let Some(state) = host.runtime.state() else {
+        return ActionOutcome::Rejected {
+            reason: "world does not exist".into(),
+        };
+    };
+    let Some(attacker_id) = controlled_entity(state, player_id) else {
+        return ActionOutcome::Rejected {
+            reason: "player does not control entity".into(),
+        };
+    };
+    let action = Action::Attack {
+        action_id: host.runtime.next_action_id(),
+        attacker_id,
+        target_id: EntityId::new(target_id),
         initiated_by: Some(player_id),
     };
     let outcome = submit_action(&mut host, action);

@@ -240,6 +240,36 @@ fn handle_command(session: &mut ClientSession, command: &str) -> CommandOutcome 
             report_simple(session.repay_debt(debt_id), "repaid debt", "cannot repay");
             CommandOutcome::Continue
         }
+        "strike" => {
+            let Some(target_id) = parts.next().and_then(|value| value.parse::<u64>().ok()) else {
+                println!("usage: strike <entity_id>");
+                return CommandOutcome::Continue;
+            };
+            report_simple(session.strike(target_id), "struck target", "cannot strike");
+            CommandOutcome::Continue
+        }
+        "fight" => {
+            let Some(target_id) = parts.next().and_then(|value| value.parse::<u64>().ok()) else {
+                println!("usage: fight <entity_id>");
+                return CommandOutcome::Continue;
+            };
+            match session.fight(target_id) {
+                Ok(outcomes) => {
+                    let hits = outcomes
+                        .iter()
+                        .filter(|outcome| {
+                            matches!(outcome, ActionOutcome::Accepted | ActionOutcome::Duplicate)
+                        })
+                        .count();
+                    println!("fight finished after {hits} hit(s).");
+                    if let Some(text) = session.last_projection() {
+                        println!("{text}");
+                    }
+                }
+                Err(error) => println!("cannot fight: {error}"),
+            }
+            CommandOutcome::Continue
+        }
         "quit" | "exit" | "q" => CommandOutcome::Quit,
         "events" => {
             println!("event history is owned by the World host; Clients receive projections only");
@@ -274,7 +304,7 @@ fn report_timed_process(
     rejected_prefix: &str,
 ) {
     match result {
-        Ok(ActionOutcome::Accepted) | Ok(ActionOutcome::Duplicate) => {
+        Ok(ActionOutcome::Accepted | ActionOutcome::Duplicate) => {
             println!("{started}.");
             println!("waiting for World Time…");
             match session.wait_until_process_absent(process_marker) {
@@ -313,6 +343,8 @@ fn print_help() {
     println!("  accept <id> [deferred]  accept a Market Offer");
     println!("  cancel-offer <id>       cancel your open Offer");
     println!("  repay <id>      repay an outstanding Debt");
+    println!("  strike <id>     attack a Creature once (same Boundary)");
+    println!("  fight <id>      keep striking until the target is gone or rejected");
     println!("  resolve <id>    resolve a previously submitted Action outcome");
     println!("  help            show this help");
     println!("  quit            disconnect the Client");

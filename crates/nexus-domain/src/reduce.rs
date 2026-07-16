@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use nexus_core::{NexusError, NexusResult, Revision, WorldId};
 use nexus_events::{DomainEvent, EventRecord};
 
+use crate::action::TRAVELER_MAX_HEALTH;
+use crate::creature::CreatureRecord;
 use crate::entity::{EntityKind, EntityRecord};
 use crate::knowledge::KnowledgeSource;
 use crate::market::{DebtRecord, MarketOfferRecord};
@@ -327,7 +329,8 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             *from_holder_id,
             *to_holder_id,
         ),
-        DomainEvent::ExchangeCompleted { world_id, .. } => {
+        DomainEvent::ExchangeCompleted { world_id, .. }
+        | DomainEvent::CreatureDied { world_id, .. } => {
             let world = require_world(state, *world_id)?;
             touch(world, event);
             Ok(())
@@ -365,6 +368,73 @@ pub fn apply_event(state: &mut Option<WorldState>, event: &EventRecord) -> Nexus
             schedule_id,
             ..
         } => apply_debt_closed(state, event, *world_id, *debt_id, *schedule_id),
+        DomainEvent::CreatureSpawned {
+            world_id,
+            entity_id,
+            definition_id,
+            name,
+            boundary_id,
+            max_health,
+            completes_schedule_id,
+        } => apply_creature_spawned(
+            state,
+            event,
+            *world_id,
+            *entity_id,
+            definition_id,
+            name,
+            *boundary_id,
+            *max_health,
+            *completes_schedule_id,
+        ),
+        DomainEvent::AttackResolved {
+            world_id,
+            attacker_id,
+            ..
+        } => apply_attack_resolved(state, event, *world_id, *attacker_id),
+        DomainEvent::DamageApplied {
+            world_id,
+            target_id,
+            health_after,
+            ..
+        } => apply_damage_applied(state, event, *world_id, *target_id, *health_after),
+        DomainEvent::LootGenerated {
+            world_id,
+            batch_id,
+            name,
+            holder_id,
+            boundary_id,
+            ..
+        } => apply_loot_generated(
+            state,
+            event,
+            *world_id,
+            *batch_id,
+            name,
+            *holder_id,
+            *boundary_id,
+        ),
+        DomainEvent::CreatureDespawned {
+            world_id,
+            entity_id,
+        } => apply_creature_despawned(state, event, *world_id, *entity_id),
+        DomainEvent::CreatureRespawnScheduled {
+            world_id,
+            schedule_id,
+            definition_id,
+            boundary_id,
+            entity_id,
+            due_at,
+        } => apply_creature_respawn_scheduled(
+            state,
+            event,
+            *world_id,
+            *schedule_id,
+            definition_id,
+            *boundary_id,
+            *entity_id,
+            *due_at,
+        ),
     }
 }
 
@@ -442,6 +512,8 @@ fn apply_world_created(
         private_reputation_notes: Vec::new(),
         market_offers: BTreeMap::new(),
         debts: BTreeMap::new(),
+        creature_records: BTreeMap::new(),
+        health: BTreeMap::new(),
     });
     Ok(())
 }
@@ -465,6 +537,7 @@ fn apply_entity_created(
         entity_id,
         EntityRecord::active(entity_id, name, EntityKind::Traveler, boundary_id),
     );
+    world.health.insert(entity_id, TRAVELER_MAX_HEALTH);
     touch(world, event);
     Ok(())
 }
@@ -557,10 +630,14 @@ fn apply_forest_regrowth_scheduled(
 ) -> NexusResult<()> {
     let world = require_world(state, world_id)?;
     if world.schedules.contains_key(&schedule_id) {
-        return Err(NexusError::Invariant("duplicate regrowth schedule identity"));
+        return Err(NexusError::Invariant(
+            "duplicate regrowth schedule identity",
+        ));
     }
     if world.contains_entity(sapling_id) {
-        return Err(NexusError::Invariant("reserved sapling identity already exists"));
+        return Err(NexusError::Invariant(
+            "reserved sapling identity already exists",
+        ));
     }
     world.schedules.insert(
         schedule_id,
@@ -1271,6 +1348,153 @@ fn apply_debt_closed(
         .remove(&debt_id)
         .ok_or(NexusError::Invariant("closed debt terms missing"))?;
     world.schedules.remove(&schedule_id);
+    touch(world, event);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_creature_spawned(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    entity_id: nexus_core::EntityId,
+    definition_id: &str,
+    name: &str,
+    boundary_id: nexus_core::BoundaryId,
+    max_health: u32,
+    completes_schedule_id: Option<nexus_core::ScheduleId>,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if world.contains_entity(entity_id) {
+        return Err(NexusError::Invariant("duplicate creature identity"));
+    }
+    if !world.boundaries.contains_key(&boundary_id) {
+        return Err(NexusError::Invariant("creature boundary missing"));
+    }
+    if let Some(completed) = completes_schedule_id {
+        world.schedules.remove(&completed);
+    }
+    world.entities.insert(
+        entity_id,
+        EntityRecord::active(entity_id, name, EntityKind::Creature, boundary_id),
+    );
+    world.creature_records.insert(
+        entity_id,
+        CreatureRecord {
+            entity_id,
+            definition_id: definition_id.into(),
+            spawn_boundary_id: boundary_id,
+            health: max_health,
+            max_health,
+            last_attack_at: None,
+        },
+    );
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_attack_resolved(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    attacker_id: nexus_core::EntityId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if let Some(creature) = world.creature_records.get_mut(&attacker_id) {
+        creature.last_attack_at = Some(event.world_time);
+    }
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_damage_applied(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    target_id: nexus_core::EntityId,
+    health_after: u32,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if let Some(creature) = world.creature_records.get_mut(&target_id) {
+        creature.health = health_after;
+    } else {
+        world.health.insert(target_id, health_after);
+    }
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_loot_generated(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    batch_id: nexus_core::EntityId,
+    name: &str,
+    holder_id: nexus_core::EntityId,
+    boundary_id: nexus_core::BoundaryId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if world.contains_entity(batch_id) {
+        return Err(NexusError::Invariant("duplicate loot identity"));
+    }
+    if !world.contains_entity(holder_id) {
+        return Err(NexusError::Invariant("loot holder missing"));
+    }
+    world.entities.insert(
+        batch_id,
+        EntityRecord::active(batch_id, name, EntityKind::WoodBatch, boundary_id),
+    );
+    world.holdings.insert(batch_id, holder_id);
+    touch(world, event);
+    Ok(())
+}
+
+fn apply_creature_despawned(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    entity_id: nexus_core::EntityId,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    world
+        .entities
+        .remove(&entity_id)
+        .ok_or(NexusError::Invariant("despawned creature missing"))?;
+    world
+        .creature_records
+        .remove(&entity_id)
+        .ok_or(NexusError::Invariant("despawned creature record missing"))?;
+    touch(world, event);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_creature_respawn_scheduled(
+    state: &mut Option<WorldState>,
+    event: &EventRecord,
+    world_id: WorldId,
+    schedule_id: nexus_core::ScheduleId,
+    definition_id: &str,
+    boundary_id: nexus_core::BoundaryId,
+    entity_id: nexus_core::EntityId,
+    due_at: nexus_core::WorldTime,
+) -> NexusResult<()> {
+    let world = require_world(state, world_id)?;
+    if world.schedules.contains_key(&schedule_id) {
+        return Err(NexusError::Invariant("duplicate respawn schedule"));
+    }
+    world.schedules.insert(
+        schedule_id,
+        ScheduleRecord {
+            id: schedule_id,
+            due_at,
+            kind: ScheduleKind::CreatureRespawn {
+                definition_id: definition_id.into(),
+                boundary_id,
+                entity_id,
+            },
+        },
+    );
     touch(world, event);
     Ok(())
 }

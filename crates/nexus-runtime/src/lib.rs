@@ -45,16 +45,19 @@ mod tests {
         AccountId, ActionId, BoundaryId, EntityId, PlayerId, Revision, WorldId, WorldTime,
     };
     use nexus_domain::{
-        Action, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind, FOREST_REGROWTH_DELAY, HARVEST_DELAY,
-        RECIPE_SHELTER_V1, ReputationStance, SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY,
-        ScheduleKind, ScheduleStatus,
+        Action, CREATURE_FOREST_WOLF, CatchUpPolicy, DEBT_DUE_DELAY, EntityKind,
+        FOREST_REGROWTH_DELAY, HARVEST_DELAY, RECIPE_SHELTER_V1, ReputationStance,
+        SAPLING_MATURATION_DELAY, SHELTER_BUILD_DELAY, ScheduleKind, ScheduleStatus,
+        WOLF_ATTACK_COOLDOWN, WOLF_MAX_HEALTH, WOLF_RESPAWN_DELAY,
     };
     use nexus_events::{
-        EVENT_CRAFTING_PROCESS_CANCELLED, EVENT_CRAFTING_PROCESS_COMPLETED,
-        EVENT_CRAFTING_PROCESS_STARTED, EVENT_DEBT_CREATED, EVENT_DEBT_DEFAULTED,
-        EVENT_DEBT_REPAID, EVENT_ENTITY_CONTROL_GRANTED, EVENT_ENTITY_CONTROL_REVOKED,
-        EVENT_ENTITY_CREATED, EVENT_ENTITY_MOVED, EVENT_EXCHANGE_COMPLETED,
-        EVENT_HOLDING_TRANSFERRED, EVENT_OFFER_ACCEPTED, EVENT_OFFER_CREATED, EVENT_PLAYER_CREATED,
+        EVENT_ATTACK_RESOLVED, EVENT_CRAFTING_PROCESS_CANCELLED, EVENT_CRAFTING_PROCESS_COMPLETED,
+        EVENT_CRAFTING_PROCESS_STARTED, EVENT_CREATURE_DESPAWNED, EVENT_CREATURE_DIED,
+        EVENT_CREATURE_RESPAWN_SCHEDULED, EVENT_CREATURE_SPAWNED, EVENT_DAMAGE_APPLIED,
+        EVENT_DEBT_CREATED, EVENT_DEBT_DEFAULTED, EVENT_DEBT_REPAID, EVENT_ENTITY_CONTROL_GRANTED,
+        EVENT_ENTITY_CONTROL_REVOKED, EVENT_ENTITY_CREATED, EVENT_ENTITY_MOVED,
+        EVENT_EXCHANGE_COMPLETED, EVENT_HOLDING_TRANSFERRED, EVENT_LOOT_GENERATED,
+        EVENT_OFFER_ACCEPTED, EVENT_OFFER_CREATED, EVENT_PLAYER_CREATED,
         EVENT_RECIPE_KNOWLEDGE_ACQUIRED, EVENT_SAPLING_MATURED, EVENT_SAPLING_PLANTED,
         EVENT_SCHEDULE_CANCELLED, EVENT_SCHEDULE_VOIDED, EVENT_TREE_HARVESTED, EVENT_WORLD_CREATED,
         EVENT_WORLD_TIME_ADVANCED,
@@ -774,6 +777,240 @@ mod tests {
             .filter(|entity| entity.kind == EntityKind::Tree)
             .count();
         assert!(trees >= 2, "expected at least 2 trees, got {trees}");
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn creature_c1_combat_loot_and_respawn() {
+        let mut runtime = Runtime::bootstrap_playable("hunt", "traveler").expect("boot");
+        runtime.ensure_forest_creature().expect("spawn wolf");
+        let wolf_id = runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .find(|entity| entity.kind == EntityKind::Creature)
+            .expect("wolf")
+            .id;
+        assert_eq!(
+            runtime
+                .state()
+                .expect("state")
+                .creature_records
+                .get(&wolf_id)
+                .expect("record")
+                .health,
+            WOLF_MAX_HEALTH
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_CREATURE_SPAWNED)
+        );
+
+        let revision = runtime.state().expect("state").revision;
+        let move_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::MoveEntity {
+                    action_id: move_id,
+                    entity_id: EntityId::new(1),
+                    to_boundary_id: BoundaryId::new(2),
+                    expected_revision: revision,
+                    initiated_by: None,
+                })
+                .expect("move to forest")
+                .is_accepted()
+        );
+
+        let strike_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::Attack {
+                    action_id: strike_id,
+                    attacker_id: EntityId::new(1),
+                    target_id: wolf_id,
+                    initiated_by: None,
+                })
+                .expect("strike")
+                .is_accepted()
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_ATTACK_RESOLVED)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_DAMAGE_APPLIED)
+        );
+        assert_eq!(
+            runtime
+                .state()
+                .expect("state")
+                .creature_records
+                .get(&wolf_id)
+                .expect("record")
+                .health,
+            WOLF_MAX_HEALTH - 1
+        );
+
+        // Finish the wolf (two more hits).
+        for _ in 0..2 {
+            let action_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::Attack {
+                        action_id,
+                        attacker_id: EntityId::new(1),
+                        target_id: wolf_id,
+                        initiated_by: None,
+                    })
+                    .expect("finish")
+                    .is_accepted()
+            );
+        }
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_CREATURE_DIED)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_LOOT_GENERATED)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_CREATURE_DESPAWNED)
+        );
+        assert!(
+            runtime
+                .events()
+                .iter()
+                .any(|event| event.type_name() == EVENT_CREATURE_RESPAWN_SCHEDULED)
+        );
+        assert!(!runtime.state().expect("state").contains_entity(wolf_id));
+        assert!(
+            runtime
+                .state()
+                .expect("state")
+                .batches_held_by(EntityId::new(1))
+                .iter()
+                .any(|batch_id| {
+                    runtime
+                        .state()
+                        .expect("state")
+                        .entities
+                        .get(batch_id)
+                        .is_some_and(|entity| entity.name == "pelt")
+                })
+        );
+
+        let now = runtime.state().expect("state").clock.time.get();
+        let respawn_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id: respawn_id,
+                    target: WorldTime::new(now + WOLF_RESPAWN_DELAY),
+                })
+                .expect("respawn")
+                .is_accepted()
+        );
+        let new_wolf_id = runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .find(|entity| entity.kind == EntityKind::Creature)
+            .expect("respawned wolf")
+            .id;
+        assert_ne!(new_wolf_id, wolf_id);
+        assert_eq!(
+            runtime
+                .state()
+                .expect("state")
+                .creature_records
+                .get(&new_wolf_id)
+                .expect("record")
+                .definition_id,
+            CREATURE_FOREST_WOLF
+        );
+
+        // Creature Attacks honor cooldown when system-initiated.
+        let bite_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::Attack {
+                    action_id: bite_id,
+                    attacker_id: new_wolf_id,
+                    target_id: EntityId::new(1),
+                    initiated_by: None,
+                })
+                .expect("bite")
+                .is_accepted()
+        );
+        let spam_id = runtime.next_action_id();
+        let spam = runtime
+            .submit(Action::Attack {
+                action_id: spam_id,
+                attacker_id: new_wolf_id,
+                target_id: EntityId::new(1),
+                initiated_by: None,
+            })
+            .expect("spam");
+        assert!(matches!(
+            spam,
+            ActionResult::Rejected { reason } if reason.contains("cooldown")
+        ));
+        let _ = WOLF_ATTACK_COOLDOWN;
+    }
+
+    #[test]
+    fn creature_can_move_between_connected_boundaries() {
+        let mut runtime = Runtime::bootstrap_playable("prowl", "traveler").expect("boot");
+        runtime.ensure_forest_creature().expect("spawn");
+        let wolf_id = runtime
+            .state()
+            .expect("state")
+            .entities
+            .values()
+            .find(|entity| entity.kind == EntityKind::Creature)
+            .expect("wolf")
+            .id;
+        let revision = runtime.state().expect("state").revision;
+        let move_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::MoveEntity {
+                    action_id: move_id,
+                    entity_id: wolf_id,
+                    to_boundary_id: BoundaryId::new(1),
+                    expected_revision: revision,
+                    initiated_by: None,
+                })
+                .expect("creature move")
+                .is_accepted()
+        );
+        assert_eq!(
+            runtime
+                .state()
+                .expect("state")
+                .entities
+                .get(&wolf_id)
+                .expect("wolf")
+                .boundary_id,
+            BoundaryId::new(1)
+        );
     }
 
     fn harvest_and_learn(runtime: &mut Runtime) -> EntityId {

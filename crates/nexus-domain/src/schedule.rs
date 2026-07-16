@@ -60,6 +60,15 @@ pub enum ScheduleKind {
         /// Batch that remained unpaid.
         owed_batch_id: EntityId,
     },
+    /// Reevaluate whether a Creature definition should respawn.
+    CreatureRespawn {
+        /// Definition identity to materialize.
+        definition_id: String,
+        /// Boundary where the new Creature appears.
+        boundary_id: BoundaryId,
+        /// Reserved Entity identity for the new Creature.
+        entity_id: EntityId,
+    },
 }
 
 /// Lifecycle status of a durable schedule.

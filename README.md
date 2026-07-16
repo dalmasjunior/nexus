@@ -10,13 +10,14 @@ Living World is the first application on Nexus — the host process that keeps R
 
 ## Status
 
-Horizon III complete (Milestones 8–12 + Completion Gate).
+Horizon III complete (Milestones 8–12 + Completion Gate) plus Creatures C0/C1.
 
 - Player control of Entities (`nexus-wire` v3)
 - Crafting: Tree → WoodBatch → timed Process → Shelter
 - Practice quality, Teach / Observe (Knowledge ≠ mastery)
 - Builders Guild reputation projections (Event-derived)
 - Village Market barter + deferred Debt / default
+- Forest wolf: host Controller, same-Boundary combat, loot, respawn
 - Durable journal, World Time ticker, catch-up after downtime
 
 ## Architecture
@@ -128,10 +129,19 @@ offer
 accept <offer_id> [deferred]
 cancel-offer <offer_id>
 repay <debt_id>
+strike <entity_id>
+fight <entity_id>
 resolve <action_id>
 help
 quit
 ```
+
+### Creatures (C0/C1)
+
+Boot seeds one `forest_wolf` in the forest. Detection/attack range is the same Boundary.
+The host Controller attacks online Travelers in the forest (watch host logs / your `health=`).
+Use `fight <id>` to auto-strike until the wolf dies (or `strike` once at a time).
+Wolf: 3 HP, bite damage 1, cooldown 2 ticks, respawn 5 ticks, loot `pelt` (WoodBatch).
 
 The Client can disconnect. The host keeps the World.
 
@@ -139,7 +149,7 @@ World Time ticks every `NEXUS_TICK_MS` milliseconds on the host (default `1000`;
 
 Durable history is stored under `NEXUS_DATA_DIR` (default `data/living-world/events.sqlite`). Stop and restart the host; the same World continues from committed Events. Overdue schedules recover via wall-clock catch-up (`NEXUS_CATCH_UP`, `NEXUS_TICK_MS`).
 
-On boot the host ensures: at least two harvestable Trees, Builders Guild policy, and a village `trader` Entity for co-op playtests.
+On boot the host ensures: at least two harvestable Trees, a forest wolf, Builders Guild policy, and a village `trader` Entity for co-op playtests.
 
 ## Quality gates
 

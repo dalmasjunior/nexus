@@ -31,6 +31,8 @@ pub enum EntityKind {
     MarketOffer,
     /// Deferred payment obligation (Milestone 12).
     Debt,
+    /// Runtime-controlled hostile Creature (C0/C1).
+    Creature,
 }
 
 /// Materialized Entity state.

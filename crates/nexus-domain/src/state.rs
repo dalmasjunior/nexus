@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use nexus_core::{BoundaryId, EntityId, PersonaId, PlayerId, Revision, ScheduleId, WorldId};
 use serde::{Deserialize, Serialize};
 
+use crate::creature::CreatureRecord;
 use crate::entity::EntityRecord;
 use crate::knowledge::KnowledgeSource;
 use crate::market::{DebtRecord, MarketOfferRecord};
@@ -66,6 +67,12 @@ pub struct WorldState {
     /// Outstanding Debts keyed by Debt Entity identity.
     #[serde(default)]
     pub debts: BTreeMap<EntityId, DebtRecord>,
+    /// Materialized Creature State keyed by Entity identity.
+    #[serde(default)]
+    pub creature_records: BTreeMap<EntityId, CreatureRecord>,
+    /// Current health for non-Creature combatants (Travelers).
+    #[serde(default)]
+    pub health: BTreeMap<EntityId, u32>,
 }
 
 impl WorldState {

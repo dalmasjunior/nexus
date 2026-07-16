@@ -8,7 +8,9 @@ use std::collections::HashSet;
 use nexus_core::PlayerId;
 use serde::{Deserialize, Serialize};
 
-use crate::action::{FOREST_REGROWTH_DELAY, HARVEST_DELAY, SHELTER_BUILD_DELAY};
+use crate::action::{
+    FOREST_REGROWTH_DELAY, HARVEST_DELAY, SHELTER_BUILD_DELAY, TRAVELER_MAX_HEALTH,
+};
 use crate::entity::EntityKind;
 use crate::schedule::ScheduleKind;
 use crate::state::WorldState;
@@ -71,9 +73,11 @@ impl WorldState {
     /// Returns the Player that currently controls `entity_id`, if any.
     #[must_use]
     pub fn controlling_player(&self, entity_id: nexus_core::EntityId) -> Option<PlayerId> {
-        self.controls.iter().find_map(|((player_id, controlled), _)| {
-            (*controlled == entity_id).then_some(*player_id)
-        })
+        self.controls
+            .iter()
+            .find_map(|((player_id, controlled), _)| {
+                (*controlled == entity_id).then_some(*player_id)
+            })
     }
 
     #[allow(clippy::too_many_lines)]
@@ -104,8 +108,13 @@ impl WorldState {
         ));
         lines.push(format!("revision: {}", self.revision));
         lines.push(format!("world_time: {}", self.clock.time));
+        let you_health = self
+            .health
+            .get(&body.id)
+            .copied()
+            .unwrap_or(TRAVELER_MAX_HEALTH);
         lines.push(format!(
-            "you: {}#{} ({:?}) @ {here}",
+            "you: {}#{} ({:?}) health={you_health}/{TRAVELER_MAX_HEALTH} @ {here}",
             body.name,
             body.id.get(),
             body.kind
@@ -160,9 +169,7 @@ impl WorldState {
             .schedules
             .values()
             .filter(|schedule| match &schedule.kind {
-                ScheduleKind::RegrowForest { boundary_id, .. } => {
-                    *boundary_id == body.boundary_id
-                }
+                ScheduleKind::RegrowForest { boundary_id, .. } => *boundary_id == body.boundary_id,
                 _ => false,
             })
             .collect();
@@ -198,6 +205,25 @@ impl WorldState {
                 });
             let offline_suffix = if offline { " offline" } else { "" };
             match entity.kind {
+                EntityKind::Creature => {
+                    if let Some(creature) = self.creature_records.get(&entity.id) {
+                        lines.push(format!(
+                            "  - {}#{} ({:?}) health={}/{}",
+                            entity.name,
+                            entity.id.get(),
+                            entity.kind,
+                            creature.health,
+                            creature.max_health
+                        ));
+                    } else {
+                        lines.push(format!(
+                            "  - {}#{} ({:?})",
+                            entity.name,
+                            entity.id.get(),
+                            entity.kind
+                        ));
+                    }
+                }
                 EntityKind::Shelter => {
                     let quality = self.shelter_quality.get(&entity.id).copied().unwrap_or(1);
                     lines.push(format!(
