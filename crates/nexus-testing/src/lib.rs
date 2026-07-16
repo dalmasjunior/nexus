@@ -4,7 +4,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod certification;
 pub mod invariants;
+pub mod waivers;
 
 use nexus_core::ActionId;
 use nexus_domain::Action;

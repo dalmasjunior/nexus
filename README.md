@@ -184,6 +184,7 @@ Preferred (Horizon V local-workspace certification):
 ```bash
 ./scripts/certify.sh
 # writes target/certification/report.json
+# includes replay hashes, identity migration, waivers, artifact_hash
 ```
 
 Equivalent individual gates:
@@ -196,7 +197,10 @@ cargo fmt --all -- --check
 ./scripts/check-docs.sh
 ```
 
-Foundational Reality Invariants: [`docs/invariants/registry.toml`](docs/invariants/registry.toml).
+- Reality Invariants: [`docs/invariants/registry.toml`](docs/invariants/registry.toml)
+- Certification waivers: [`docs/certification/waivers.toml`](docs/certification/waivers.toml)
+
+`local-workspace` certification is not full production “World Certified” status.
 
 ## Documentation
 

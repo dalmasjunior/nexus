@@ -349,6 +349,7 @@ dependencies = [
 name = "nexus-testing"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "nexus-core",
  "nexus-domain",
  "nexus-events",
@@ -356,6 +357,8 @@ dependencies = [
  "nexus-runtime",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "toml",
 ]
 

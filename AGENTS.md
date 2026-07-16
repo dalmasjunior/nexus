@@ -89,7 +89,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/certify.sh
 # artefato: target/certification/report.json
 # registry: docs/invariants/registry.toml
+# waivers:  docs/certification/waivers.toml
 ```
+
+O report inclui replay hashes, migration identity, `artifact_hash` e stages waived (property/perf/chaos). Invariante fundacional `untested`/`partial` sem waiver de invariant falha a cert.
 
 ## Como buildar
 

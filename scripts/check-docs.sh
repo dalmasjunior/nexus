@@ -14,6 +14,7 @@ required_docs=(
   docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md
   docs/019_ROADMAP.md
   docs/invariants/registry.toml
+  docs/certification/waivers.toml
 )
 
 missing=0

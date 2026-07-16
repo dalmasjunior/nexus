@@ -1,0 +1,32 @@
+# Approved certification waivers for local-workspace scope (Horizon V / M19).
+# Waivers require authority, rationale, risk, and expiration (ISO date YYYY-MM-DD).
+
+schema_version = 1
+certification_scope = "local-workspace"
+
+[[waiver]]
+id = "WAIVER-STAGE-PROPERTY-001"
+kind = "stage"
+target = "property_tests"
+rationale = "Property-based Action sequences are deferred until a dedicated generator suite exists; unit/reducer coverage remains mandatory."
+authority = "architecture"
+expires = "2027-01-16"
+risk = "May miss rare Action combinations not covered by scripted tests."
+
+[[waiver]]
+id = "WAIVER-STAGE-PERF-001"
+kind = "stage"
+target = "performance_tests"
+rationale = "No performance budget or harness for local-workspace certification yet; M20 Living World Test will introduce growth monitoring."
+authority = "architecture"
+expires = "2027-01-16"
+risk = "Regressions in latency or memory may go undetected until load grows."
+
+[[waiver]]
+id = "WAIVER-STAGE-CHAOS-001"
+kind = "stage"
+target = "chaos_tests"
+rationale = "Chaos/fault-injection suite is out of scope for local-workspace; persistence crash tests already cover a subset."
+authority = "architecture"
+expires = "2027-01-16"
+risk = "Concurrent failure modes beyond journal crash paths are not certified."

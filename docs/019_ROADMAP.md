@@ -1472,12 +1472,19 @@ The objective of Horizon V is to evolve Nexus from a proven runtime into a platf
 
 ## Implementation status (workspace)
 
-First slice delivered (2026-07):
+Delivered (2026-07):
 
 * M18 — Reality Invariant Registry at `docs/invariants/registry.toml` (10 foundational IDs); loader/validation in `nexus-testing`;
-* M19 — minimal local-workspace certification via `./scripts/certify.sh` (fmt/build/test/clippy/docs/registry + `target/certification/report.json`); CI runs the same script.
+* M19 — **local-workspace certification complete** via `./scripts/certify.sh`:
+  * compile / static / unit+reducer tests / docs / registry gates;
+  * replay corpus with matching `canonical_state_hash` values;
+  * identity migration (`sqlite_identity_reopen` + schema/protocol versions);
+  * explicit stage waivers in `docs/certification/waivers.toml` (property / performance / chaos);
+  * enriched `target/certification/report.json` (`artifact_hash`, replay hashes, migrations, waivers, invariant gates).
 
-Still out of scope for this slice: M20 Living World Test at scale, M21 partitioning, dedicated chaos/perf suites.
+`local-workspace` is **not** full “World Certified” production status.
+
+Still out of scope: M20 Living World Test at scale, M21 partitioning, real property/chaos/perf suites (currently waived).
 
 ---
 
