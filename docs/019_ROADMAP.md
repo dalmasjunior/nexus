@@ -1470,6 +1470,15 @@ It must:
 
 The objective of Horizon V is to evolve Nexus from a proven runtime into a platform capable of hosting larger and longer-lived Worlds.
 
+## Implementation status (workspace)
+
+First slice delivered (2026-07):
+
+* M18 — Reality Invariant Registry at `docs/invariants/registry.toml` (10 foundational IDs); loader/validation in `nexus-testing`;
+* M19 — minimal local-workspace certification via `./scripts/certify.sh` (fmt/build/test/clippy/docs/registry + `target/certification/report.json`); CI runs the same script.
+
+Still out of scope for this slice: M20 Living World Test at scale, M21 partitioning, dedicated chaos/perf suites.
+
 ---
 
 # Milestone 18 — Reality Invariant Registry

@@ -11,7 +11,7 @@ env:
 
 jobs:
   quality:
-    name: Build, test, lint
+    name: Build, test, lint, certify
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -25,17 +25,13 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Format
-        run: cargo fmt --all -- --check
+      - name: Local-workspace certification
+        run: ./scripts/certify.sh
 
-      - name: Build
-        run: cargo build --workspace
-
-      - name: Test
-        run: cargo test --workspace
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Documentation checks
-        run: ./scripts/check-docs.sh
+      - name: Upload certification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: certification-report
+          path: target/certification/report.json
+          if-no-files-found: ignore

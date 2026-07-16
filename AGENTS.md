@@ -26,12 +26,13 @@ crates/nexus-domain
 crates/nexus-runtime
 crates/nexus-protocol     # mensagens Client ↔ host
 crates/nexus-persistence  # journal durável (SQLite local)
-crates/nexus-testing
+crates/nexus-testing      # helpers + Invariant Registry loader + nexus-cert-report
 crates/nexus-cli          # Client (não possui State)
 apps/living-world         # host autoritativo
 apps/nexus-ai-observer    # Client externo stub (query-only; flag host)
 apps/nexus-ai-controller  # Client externo stub (Actions allowlisted; flag host)
 docs/
+docs/invariants/registry.toml  # Reality Invariant Registry (M18)
 ```
 
 ## Como instalar
@@ -80,6 +81,14 @@ cargo test --workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/check-docs.sh
+```
+
+## Como certificar (Horizon V / local-workspace)
+
+```bash
+./scripts/certify.sh
+# artefato: target/certification/report.json
+# registry: docs/invariants/registry.toml
 ```
 
 ## Como buildar

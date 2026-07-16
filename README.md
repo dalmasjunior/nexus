@@ -10,7 +10,7 @@ Living World is the first application on Nexus — the host process that keeps R
 
 ## Status
 
-Horizon IV autonomy (Milestones 13–14–17 + gate) on top of Horizon III and Creatures C0/C1.
+Horizon V first slice (M18 Reality Invariant Registry + M19 local-workspace certification) on top of Horizon IV autonomy, Horizon III, and Creatures C0/C1.
 
 - Player control of Entities (`nexus-wire` v3)
 - Crafting: Tree → WoodBatch → timed Process → Shelter
@@ -179,6 +179,15 @@ AI never runs inside the Living World process — only as external Clients.
 
 ## Quality gates
 
+Preferred (Horizon V local-workspace certification):
+
+```bash
+./scripts/certify.sh
+# writes target/certification/report.json
+```
+
+Equivalent individual gates:
+
 ```bash
 cargo build --workspace
 cargo test --workspace
@@ -186,6 +195,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ./scripts/check-docs.sh
 ```
+
+Foundational Reality Invariants: [`docs/invariants/registry.toml`](docs/invariants/registry.toml).
 
 ## Documentation
 

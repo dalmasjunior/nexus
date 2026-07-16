@@ -13,6 +13,7 @@ required_docs=(
   docs/004_NEXUS_ARCHITECTURE.md
   docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md
   docs/019_ROADMAP.md
+  docs/invariants/registry.toml
 )
 
 missing=0

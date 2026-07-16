@@ -1,0 +1,197 @@
+# Nexus Reality Invariant Registry (Horizon V / M18)
+# Machine-readable companion to docs/018_TESTING.md § Invariant Registry.
+# Certification scope for this slice: local-workspace.
+
+schema_version = 1
+certification_scope = "local-workspace"
+
+[[invariant]]
+id = "NEXUS-INV-ID-001"
+statement = "World identity is stable and unique."
+scope = "foundational"
+rationale = "Replay, reconnect, and certification require a stable World identity."
+owner = "runtime"
+twelve_law = "Identity is sacred"
+docs = ["docs/019_ROADMAP.md", "docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md", "docs/005_WORLD_MODEL.md"]
+enforcement = ["nexus-runtime Resolution CreateWorld", "EventJournal world_id binding"]
+tests = [
+  "nexus-testing::tests::workspace_boundaries::world_identity_is_stable_across_duplicate_action",
+  "nexus-runtime::tests::create_world_and_entity_through_actions",
+]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+
+[[invariant]]
+id = "NEXUS-INV-ID-002"
+statement = "Entity identity is never reused."
+scope = "foundational"
+rationale = "Historical references and causal provenance require unique Entity identities."
+owner = "runtime"
+twelve_law = "Identity is sacred"
+docs = ["docs/019_ROADMAP.md", "docs/006_ENTITY_SYSTEM.md"]
+enforcement = ["nexus-runtime entity id allocator", "Reducer EntityCreated uniqueness"]
+tests = [
+  "nexus-testing::tests::workspace_boundaries::entity_identity_is_unique_and_historically_referenceable",
+]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+
+[[invariant]]
+id = "NEXUS-INV-EVENT-001"
+statement = "Committed Events are immutable."
+scope = "foundational"
+rationale = "History is append-only; mutation of committed facts breaks Reality."
+owner = "persistence"
+twelve_law = "Events are history"
+docs = ["docs/012_EVENT_MODEL.md", "docs/014_PERSISTENCE.md"]
+enforcement = ["SqliteEventJournal append-only", "duplicate EventId rejection"]
+tests = [
+  "nexus-persistence::tests::duplicate_event_id_is_rejected",
+  "nexus-persistence::tests::action_outcome_survives_reopen",
+]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+
+[[invariant]]
+id = "NEXUS-INV-EVENT-002"
+statement = "Stream revisions are monotonic and unique."
+scope = "foundational"
+rationale = "Optimistic concurrency and ordered replay depend on monotonic Stream revisions."
+owner = "persistence"
+twelve_law = "Events are history"
+docs = ["docs/012_EVENT_MODEL.md", "docs/014_PERSISTENCE.md"]
+enforcement = ["EventJournal stale revision rejection", "commit position sequencing"]
+tests = [
+  "nexus-persistence::tests::stale_revision_is_rejected",
+]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+
+[[invariant]]
+id = "NEXUS-INV-ACTION-001"
+statement = "Duplicate idempotent Actions produce at most one logical consequence."
+scope = "foundational"
+rationale = "Clients may retry; Resolution must not double-apply accepted effects."
+owner = "runtime"
+twelve_law = "Actions are intentions"
+docs = ["docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md"]
+enforcement = ["Runtime ActionOutcome store", "Duplicate ActionResult"]
+tests = [
+  "nexus-runtime::tests::durable_world_survives_restart_and_duplicate_action",
+  "nexus-runtime::tests::duplicate_advance_does_not_reevaluate_schedules",
+]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+
+[[invariant]]
+id = "NEXUS-INV-STATE-001"
+statement = "Authoritative State changes only through Events."
+scope = "foundational"
+rationale = "Clients and Controllers propose Actions; only committed Events mutate Reality."
+owner = "runtime"
+twelve_law = "State is derived"
+docs = ["docs/004_NEXUS_ARCHITECTURE.md", "docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md"]
+enforcement = ["Runtime submit→commit path", "Reducer-only materialization"]
+tests = [
+  "nexus-runtime::tests::create_world_and_entity_through_actions",
+  "nexus-runtime::tests::valid_movement_updates_location_and_replays",
+]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+
+[[invariant]]
+id = "NEXUS-INV-REPLAY-001"
+statement = "Identical history and versions produce identical State."
+scope = "foundational"
+rationale = "Durability and certification require deterministic rebuild from Events."
+owner = "runtime"
+twelve_law = "State is derived"
+docs = ["docs/014_PERSISTENCE.md", "docs/018_TESTING.md"]
+enforcement = ["rebuild_world / snapshot+tail", "Sqlite reopen"]
+tests = [
+  "nexus-runtime::tests::snapshot_plus_tail_matches_full_replay_hash",
+  "nexus-runtime::tests::durable_world_survives_restart_and_duplicate_action",
+  "nexus-runtime::tests::market_offer_and_debt_survive_restart",
+]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+
+[[invariant]]
+id = "NEXUS-INV-TIME-001"
+statement = "A schedule is reevaluated before producing a future fact."
+scope = "foundational"
+rationale = "Schedules are intentions; facts appear only after due Resolution."
+owner = "runtime"
+twelve_law = "Time is causal"
+docs = ["docs/adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md"]
+enforcement = ["AdvanceTime / tick schedule reevaluation", "CancelSchedule status"]
+tests = [
+  "nexus-runtime::tests::sapling_matures_when_time_advances_without_client",
+  "nexus-runtime::tests::cancel_schedule_marks_durable_status_and_skips_maturation",
+  "nexus-testing::tests::workspace_boundaries::world_time_matures_sapling_without_client_actions",
+]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+
+[[invariant]]
+id = "NEXUS-INV-CLIENT-001"
+statement = "Clients cannot publish authoritative Events."
+scope = "foundational"
+rationale = "Wire protocol exposes Actions and Lens only; EventJournal stays host-side."
+owner = "host"
+twelve_law = "Authority is absolute"
+docs = ["docs/013_NETWORK_PROTOCOL.md", "docs/016_CLIENT_AND_OBSERVER_MODEL.md"]
+enforcement = ["living-world TCP protocol surface", "nexus-cli has no Runtime dependency"]
+tests = [
+  "living-world::tests::client_connects_to_world::client_can_look_move_reconnect_and_resolve_action",
+  "living-world::tests::client_connects_to_world::player_control_survives_reconnect_and_revoke_blocks_move",
+]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+
+[[invariant]]
+id = "NEXUS-INV-WORLD-001"
+statement = "The World continues without connected Clients."
+scope = "foundational"
+rationale = "Living Worlds advance Time, schedules, and Controllers without human Sessions."
+owner = "host"
+twelve_law = "The World continues"
+docs = ["docs/019_ROADMAP.md", "AGENTS.md"]
+enforcement = ["living-world WorldTicker", "AgentController / CreatureController"]
+tests = [
+  "nexus-runtime::tests::sapling_matures_when_time_advances_without_client",
+  "living-world::agent_controller::tests::horizon_iv_autonomy_without_players",
+  "nexus-runtime::tests::horizon_iii_completion_gate_survives_absence",
+]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"

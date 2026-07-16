@@ -7,7 +7,7 @@
 - Project: Nexus
 - Document: 001_INDEX
 - Status: Draft
-- Version: 1.2
+- Version: 1.3
 - Last Updated: 2026-07-16
 
 ---
@@ -135,6 +135,8 @@ This section describes implementation details and runtime behavior.
 `020_CREATURES.md` defines runtime-controlled Entities for Horizon III and later evolutionary stages. It complements the Player Model and AI Model without replacing either.
 
 Horizon IV autonomy (deterministic host Controllers for `gatherer` / `builder`, institutional deferred-credit gate, social loop without Players) is delivered in the Living World host. Generative AI remains a **Client** concern (`015`, external stubs); it does not run inside the World host process. See `019_ROADMAP.md` (Horizon IV) and `AGENTS.md`.
+
+Horizon V (first slice): the machine-readable Reality Invariant Registry lives at [`docs/invariants/registry.toml`](invariants/registry.toml). Local-workspace certification is `./scripts/certify.sh` (see `019` M18/M19).
 
 ---
 
@@ -280,6 +282,8 @@ When an ADR defines canonical semantics for a constitutional concept, later docu
 | Living World Test | Enduring laboratory World for longevity and invariant verification |
 | Agent Controller | Deterministic host FSM that proposes ordinary Actions (`initiated_by: None`); not an LLM |
 | External AI Client | Process outside Living World that speaks `nexus-wire` (observer or allowlisted controller) |
+| Reality Invariant | Foundational truth that must remain true across Worlds (`NEXUS-INV-…` in the registry) |
+| Local-workspace certification | CI/local gate for the declared invariant set (`./scripts/certify.sh`) |
 
 `Living World Test` SHOULD NOT be shortened to `Living World` where the application and the laboratory capability could be confused.
 

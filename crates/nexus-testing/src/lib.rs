@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod invariants;
+
 use nexus_core::ActionId;
 use nexus_domain::Action;
 use nexus_runtime::{ActionResult, Runtime};
