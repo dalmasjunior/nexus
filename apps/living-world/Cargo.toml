@@ -20,6 +20,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+nexus-events.workspace = true
 nexus-protocol.workspace = true
 
 [lints]

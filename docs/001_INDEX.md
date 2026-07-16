@@ -7,8 +7,8 @@
 - Project: Nexus
 - Document: 001_INDEX
 - Status: Draft
-- Version: 1.1
-- Last Updated: 2026-07-14
+- Version: 1.2
+- Last Updated: 2026-07-16
 
 ---
 
@@ -133,6 +133,8 @@ These documents explain how Nexus works.
 This section describes implementation details and runtime behavior.
 
 `020_CREATURES.md` defines runtime-controlled Entities for Horizon III and later evolutionary stages. It complements the Player Model and AI Model without replacing either.
+
+Horizon IV autonomy (deterministic host Controllers for `gatherer` / `builder`, institutional deferred-credit gate, social loop without Players) is delivered in the Living World host. Generative AI remains a **Client** concern (`015`, external stubs); it does not run inside the World host process. See `019_ROADMAP.md` (Horizon IV) and `AGENTS.md`.
 
 ---
 
@@ -276,6 +278,8 @@ When an ADR defines canonical semantics for a constitutional concept, later docu
 | Time | Ordering and temporal context of World evolution |
 | Living World | First application built on Nexus |
 | Living World Test | Enduring laboratory World for longevity and invariant verification |
+| Agent Controller | Deterministic host FSM that proposes ordinary Actions (`initiated_by: None`); not an LLM |
+| External AI Client | Process outside Living World that speaks `nexus-wire` (observer or allowlisted controller) |
 
 `Living World Test` SHOULD NOT be shortened to `Living World` where the application and the laboratory capability could be confused.
 

@@ -1,0 +1,20 @@
+[package]
+name = "nexus-ai-observer"
+description = "External AI observer Client stub (query-only; no LLM in-process)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "nexus-ai-observer"
+path = "src/main.rs"
+
+[dependencies]
+nexus-protocol.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

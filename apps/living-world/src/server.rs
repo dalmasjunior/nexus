@@ -18,6 +18,7 @@ use nexus_protocol::{
 use nexus_runtime::{ActionResult, Runtime, StoredActionOutcome};
 use tracing::{info, warn};
 
+use crate::agent_controller::AgentController;
 use crate::creature_controller::CreatureController;
 
 /// Boots or restores a durable playable World and accepts Client connections forever.
@@ -45,11 +46,23 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     runtime
         .ensure_forest_creature()
         .map_err(|error| std::io::Error::other(error.to_string()))?;
+    runtime
+        .ensure_gatherer()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    runtime
+        .ensure_builder()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
     log_world_ready(&runtime);
+    let agents_enabled = agents_enabled_from_env();
+    info!(agents_enabled, "deterministic Agent Controllers");
     let state = Arc::new(Mutex::new(WorldHost {
         runtime,
         active_players: HashSet::new(),
         creatures: CreatureController::default(),
+        agents: AgentController::default(),
+        agents_enabled,
+        external_ai_observer: env_flag("NEXUS_EXTERNAL_AI_OBSERVER", false),
+        external_ai_controller: env_flag("NEXUS_EXTERNAL_AI_CONTROLLER", false),
     }));
     spawn_world_ticker(Arc::clone(&state));
     let listener = TcpListener::bind(bind)?;
@@ -81,6 +94,25 @@ struct WorldHost {
     active_players: HashSet<PlayerId>,
     /// Ephemeral Creature Controllers (not durable).
     creatures: CreatureController,
+    /// Ephemeral deterministic Agent Controllers (Horizon IV).
+    agents: AgentController,
+    /// When false, Agent Controllers do not step (`NEXUS_AGENTS=0`).
+    agents_enabled: bool,
+    /// Accept external `ai-observer:` Clients (query-only).
+    external_ai_observer: bool,
+    /// Accept external `ai-controller:` Clients (allowlisted Actions).
+    external_ai_controller: bool,
+}
+
+fn agents_enabled_from_env() -> bool {
+    env_flag("NEXUS_AGENTS", true)
+}
+
+fn env_flag(name: &str, default: bool) -> bool {
+    match env::var(name) {
+        Ok(value) => !matches!(value.as_str(), "0" | "false" | "FALSE" | "off" | "OFF"),
+        Err(_) => default,
+    }
 }
 
 struct SessionContext {
@@ -88,6 +120,7 @@ struct SessionContext {
     observer_id: Option<ObserverId>,
     player_id: Option<PlayerId>,
     subscription_cursor: Option<u64>,
+    client_name: String,
 }
 
 /// Advances World Time without requiring connected Clients.
@@ -130,6 +163,11 @@ fn spawn_world_ticker(host: Arc<Mutex<WorldHost>>) {
             let mut creatures = std::mem::take(&mut host.creatures);
             creatures.step(&mut host.runtime, &active);
             host.creatures = creatures;
+            if host.agents_enabled {
+                let mut agents = std::mem::take(&mut host.agents);
+                agents.step(&mut host.runtime, &active);
+                host.agents = agents;
+            }
         }
     });
 }
@@ -151,6 +189,7 @@ fn handle_client(
         observer_id: None,
         player_id: None,
         subscription_cursor: None,
+        client_name: String::new(),
     };
 
     for line in reader.lines() {
@@ -217,6 +256,10 @@ fn dispatch(
             observer_id,
             player_id,
         } => {
+            if let Some(message) = reject_external_ai_session(host, &client_name) {
+                send(writer, &ServerMessage::Error { message })?;
+                return Ok(true);
+            }
             // Grant control first so a new Observer Lens can embody the controlled Entity.
             let player = open_player(host, &client_name, player_id)?;
             {
@@ -228,6 +271,7 @@ fn dispatch(
             session.open = true;
             session.observer_id = Some(observer);
             session.player_id = Some(player);
+            session.client_name.clone_from(&client_name);
             info!(
                 %session_id,
                 %client_name,
@@ -298,6 +342,16 @@ fn dispatch(
         }
         ClientMessage::ActionSubmit { action_id, action } => {
             if !require_session(writer, session)? {
+                return Ok(false);
+            }
+            if let Some(reason) = reject_external_ai_action(&session.client_name, &action) {
+                send(
+                    writer,
+                    &ServerMessage::ActionResult {
+                        action_id,
+                        outcome: ActionOutcome::Rejected { reason },
+                    },
+                )?;
                 return Ok(false);
             }
             let observer = session.observer_id.expect("open session has observer");
@@ -411,6 +465,41 @@ fn dispatch(
         }
     }
     Ok(false)
+}
+
+fn reject_external_ai_session(host: &Mutex<WorldHost>, client_name: &str) -> Option<String> {
+    let host = host.lock().expect("host lock");
+    if client_name.starts_with("ai-observer:") && !host.external_ai_observer {
+        return Some("external AI observer disabled (set NEXUS_EXTERNAL_AI_OBSERVER=1)".into());
+    }
+    if client_name.starts_with("ai-controller:") && !host.external_ai_controller {
+        return Some("external AI controller disabled (set NEXUS_EXTERNAL_AI_CONTROLLER=1)".into());
+    }
+    None
+}
+
+fn reject_external_ai_action(client_name: &str, action: &ClientAction) -> Option<String> {
+    if client_name.starts_with("ai-observer:") {
+        return Some("ai-observer Clients may not submit Actions".into());
+    }
+    if client_name.starts_with("ai-controller:") && !external_ai_controller_allowed(action) {
+        return Some("ai-controller Action not in allowlist".into());
+    }
+    None
+}
+
+fn external_ai_controller_allowed(action: &ClientAction) -> bool {
+    matches!(
+        action,
+        ClientAction::Move { .. }
+            | ClientAction::HarvestTree { .. }
+            | ClientAction::LearnShelterRecipe
+            | ClientAction::StartBuildShelter
+            | ClientAction::CreateBarterOffer
+            | ClientAction::AcceptOffer { .. }
+            | ClientAction::TeachShelterRecipe { .. }
+            | ClientAction::ObserveShelterBuild
+    )
 }
 
 fn open_observer(

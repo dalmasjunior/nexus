@@ -7,8 +7,8 @@
 * Project: Nexus
 * Document: 019_ROADMAP
 * Status: Draft
-* Version: 1.1
-* Last Updated: 2026-07-14
+* Version: 1.2
+* Last Updated: 2026-07-16
 
 ---
 
@@ -1227,6 +1227,17 @@ The objective is persistent causal depth.
 # Horizon IV — Prove Living Autonomy
 
 The objective of Horizon IV is to allow the World to produce meaningful activity and history without continuous human control.
+
+## Implementation status (workspace)
+
+Delivered in `living-world` / `nexus-runtime` (2026-07):
+
+* M13 — deterministic Agent Controllers (`gatherer`, `builder`; `NEXUS_AGENTS`);
+* M14 — `builders_guild` deferred-credit stance gate + private `guild_record` notes;
+* M15/M16 — external AI Client stubs behind host flags (default off; no LLM in-process);
+* M17 + gate — social autonomy loop; test `horizon_iv_autonomy_without_players`.
+
+Constitutional constraint preserved: AI never runs inside the Living World host — only as external Clients.
 
 ---
 

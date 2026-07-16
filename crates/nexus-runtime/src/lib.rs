@@ -2066,6 +2066,112 @@ mod tests {
     }
 
     #[test]
+    fn deferred_accept_rejects_negative_builders_guild_stance() {
+        let mut runtime = Runtime::bootstrap_playable("m14", "traveler").expect("boot");
+        runtime.ensure_builders_guild_policy().expect("guild");
+        let traveler = EntityId::new(1);
+        let trader = create_trader(&mut runtime);
+
+        // Create Negative stance via deferred debt default.
+        let offered = harvest_wood_for(&mut runtime, traveler);
+        move_to(&mut runtime, traveler, BoundaryId::new(1));
+        let payment = harvest_wood_for(&mut runtime, trader);
+        move_to(&mut runtime, trader, BoundaryId::new(1));
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::CreateBarterOffer {
+                    action_id,
+                    offerer_id: traveler,
+                    offered_batch_id: offered,
+                    initiated_by: None,
+                })
+                .expect("offer")
+                .is_accepted()
+        );
+        let offer_id = *runtime
+            .state()
+            .expect("state")
+            .market_offers
+            .keys()
+            .next()
+            .expect("offer");
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AcceptOffer {
+                    action_id,
+                    offer_id,
+                    acceptor_id: trader,
+                    payment_batch_id: payment,
+                    deferred: true,
+                    initiated_by: None,
+                })
+                .expect("deferred")
+                .is_accepted()
+        );
+        let now = runtime.state().expect("state").clock.time.get();
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::AdvanceTime {
+                    action_id,
+                    target: WorldTime::new(now + DEBT_DUE_DELAY),
+                })
+                .expect("default")
+                .is_accepted()
+        );
+        assert_eq!(
+            runtime
+                .project_reputation("builders_guild", trader)
+                .expect("projection")
+                .stance,
+            ReputationStance::Negative
+        );
+
+        // Fresh offer + payment; deferred Accept must reject under Negative stance.
+        let offered2 = harvest_wood_for(&mut runtime, traveler);
+        move_to(&mut runtime, traveler, BoundaryId::new(1));
+        let payment2 = harvest_wood_for(&mut runtime, trader);
+        move_to(&mut runtime, trader, BoundaryId::new(1));
+        let action_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::CreateBarterOffer {
+                    action_id,
+                    offerer_id: traveler,
+                    offered_batch_id: offered2,
+                    initiated_by: None,
+                })
+                .expect("offer2")
+                .is_accepted()
+        );
+        let offer2 = *runtime
+            .state()
+            .expect("state")
+            .market_offers
+            .keys()
+            .next()
+            .expect("offer2");
+        let action_id = runtime.next_action_id();
+        let rejected = runtime
+            .submit(Action::AcceptOffer {
+                action_id,
+                offer_id: offer2,
+                acceptor_id: trader,
+                payment_batch_id: payment2,
+                deferred: true,
+                initiated_by: None,
+            })
+            .expect("deferred2");
+        assert!(matches!(
+            rejected,
+            ActionResult::Rejected { reason }
+                if reason == "builders_guild stance rejects deferred credit"
+        ));
+    }
+
+    #[test]
     fn market_offer_and_debt_survive_restart() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("market.db");

@@ -293,9 +293,14 @@ impl ClientSession {
     }
 
     /// Repeatedly strikes a target until it is gone or an Attack is rejected.
+    ///
+    /// Paces blows to roughly one World tick so combat is readable against the
+    /// host ticker (default `NEXUS_TICK_MS=1000`), instead of dumping hits instantly.
     pub fn fight(&mut self, target_id: u64) -> std::io::Result<Vec<ActionOutcome>> {
+        /// Slightly longer than one default host tick.
+        const FIGHT_STRIKE_GAP: Duration = Duration::from_millis(1_100);
         let mut outcomes = Vec::new();
-        for _ in 0..8 {
+        for hit in 1_u32..=8 {
             let outcome = self.strike(target_id)?;
             let done = matches!(&outcome, ActionOutcome::Rejected { .. });
             outcomes.push(outcome);
@@ -304,13 +309,18 @@ impl ClientSession {
             }
             // Refresh Lens so the Client sees health / despawn between blows.
             let _ = self.look()?;
-            if self
-                .last_projection()
-                .is_some_and(|text| !text.contains(&format!("#{target_id}")))
-            {
-                break;
+            if let Some(text) = self.last_projection() {
+                if !text.contains(&format!("#{target_id}")) {
+                    break;
+                }
+                if let Some(line) = text
+                    .lines()
+                    .find(|line| line.contains(&format!("#{target_id}")))
+                {
+                    println!("hit {hit}: {line}");
+                }
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(FIGHT_STRIKE_GAP);
         }
         Ok(outcomes)
     }

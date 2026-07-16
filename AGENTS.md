@@ -29,6 +29,8 @@ crates/nexus-persistence  # journal durável (SQLite local)
 crates/nexus-testing
 crates/nexus-cli          # Client (não possui State)
 apps/living-world         # host autoritativo
+apps/nexus-ai-observer    # Client externo stub (query-only; flag host)
+apps/nexus-ai-controller  # Client externo stub (Actions allowlisted; flag host)
 docs/
 ```
 
@@ -60,7 +62,9 @@ Terminal 3 opcional (segundo Client = `trader`, para teach/market):
 cargo run -p nexus-cli
 ```
 
-No boot o host garante pelo menos 2 Trees colhíveis (`FOREST_TREE_TARGET`), Creature `forest_wolf`, política Builders Guild e Entity `trader`.
+No boot o host garante pelo menos 2 Trees colhíveis (`FOREST_TREE_TARGET`), Creature `forest_wolf`, política Builders Guild e Entities `trader`, `gatherer`, `builder`.
+
+Com `NEXUS_AGENTS=1` (padrão), Controllers determinísticos no host propõem Actions para `gatherer`/`builder` (`initiated_by: None`). Se um Player humano controla o body, o agent pula essa Entity. AI **nunca** roda dentro do Living World — só Clients externos atrás de flags (default off).
 
 Variável `NEXUS_BIND` controla o endereço do host (padrão `127.0.0.1:7420`).
 
@@ -92,6 +96,9 @@ cargo build --workspace
 - `NEXUS_DATA_DIR` — diretório do journal durável (padrão `data/living-world`)
 - `NEXUS_CATCH_UP` — `0`/`none` desliga catch-up de downtime; padrão usa wall-clock com `NEXUS_TICK_MS`
 - `NEXUS_SNAPSHOT_EVERY` — commits entre Snapshots periódicos no ticker (padrão `50`; `0` desliga)
+- `NEXUS_AGENTS` — Controllers determinísticos gatherer/builder no host (padrão `1`; `0` desliga)
+- `NEXUS_EXTERNAL_AI_OBSERVER` — aceita Session `ai-observer:*` query-only (padrão `0`)
+- `NEXUS_EXTERNAL_AI_CONTROLLER` — aceita Session `ai-controller:*` com allowlist de Actions (padrão `0`)
 
 ## Banco de dados
 
@@ -122,9 +129,11 @@ Nenhuma no slice atual.
 - Skills M10: qualidade de Shelter deriva de prática (contagem de completes); Teach/Observe concedem Knowledge sem mastery
 - Reputation M11: Builders Guild projeta stance a partir de Events (Unknown ≠ neutro); notas privadas fora da Lens pública
 - Market M12: Offer barter WoodBatch↔WoodBatch no village; Debt diferido + `DebtDefaulted` como evidência de reputação; sem moeda
+- Horizon IV: Agent Controllers determinísticos (M13); deferred Accept rejeita stance `Negative` da Builders Guild + notas `guild_record` (M14); loop social gather/trade/build/teach/fail/recover (M17); AI só como Client externo (M15/M16)
 - Creatures C0/C1: Controller host propõe Actions (`initiated_by: None`); combate com alcance = mesma Boundary; morte → loot → respawn (atalho de gameplay)
 - Direção futura (não no slice atual): criaturas sem respawn automático; serviços separados para inteligência/fauna e para biomas/populações, propondo spawns via Actions ordinárias — mundo vivo, não slot de monstro
 - Sem dependências gráficas no runtime
+- Sem LLM/provider no processo host
 
 ## Padrões de código
 
@@ -154,6 +163,7 @@ Não aplicável no slice atual.
 
 - Não dar ao Client acesso direto ao `Runtime` / State
 - Não adicionar engine gráfica ao runtime
+- Não embutir LLM/provider/agente IA no Living World; AI = Client externo
 - Seguir `docs/000_PHILOSOPHY.md`, ADR-0001 e `docs/019_ROADMAP.md`
 - Preferir fatias verticais pequenas e testáveis
 - Rejeição comum = Action Result; não Event automático

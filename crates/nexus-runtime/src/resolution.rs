@@ -226,24 +226,39 @@ impl Runtime {
 
     /// Ensures a second village Traveler (`trader`) exists for teach/market playtests.
     pub fn ensure_village_trader(&mut self) -> NexusResult<()> {
+        self.ensure_named_traveler("trader")
+    }
+
+    /// Ensures a Horizon IV gatherer Traveler exists in the village.
+    pub fn ensure_gatherer(&mut self) -> NexusResult<()> {
+        self.ensure_named_traveler("gatherer")
+    }
+
+    /// Ensures a Horizon IV builder Traveler exists in the village.
+    pub fn ensure_builder(&mut self) -> NexusResult<()> {
+        self.ensure_named_traveler("builder")
+    }
+
+    /// Ensures a named Traveler Entity exists (created in the village).
+    pub fn ensure_named_traveler(&mut self, name: &str) -> NexusResult<()> {
         let Some(state) = self.state.as_ref() else {
             return Ok(());
         };
         if state
             .entities
             .values()
-            .any(|entity| entity.name.eq_ignore_ascii_case("trader"))
+            .any(|entity| entity.name.eq_ignore_ascii_case(name))
         {
             return Ok(());
         }
         let action_id = self.next_action_id();
         match self.submit(Action::CreateEntity {
             action_id,
-            name: "trader".into(),
+            name: name.into(),
         })? {
             ActionResult::Accepted(_) | ActionResult::Duplicate(_) => Ok(()),
             ActionResult::Rejected { reason } => Err(NexusError::Persistence(format!(
-                "ensure village trader rejected: {reason}"
+                "ensure traveler '{name}' rejected: {reason}"
             ))),
         }
     }
@@ -1554,46 +1569,56 @@ impl Runtime {
         if let Some(rejected) = self.require_control(initiated_by, acceptor_id) {
             return Ok(rejected);
         }
-        let Some(world) = self.state.as_ref() else {
-            return self.reject(action_id, "world does not exist");
+        let (world_id, offer) = {
+            let Some(world) = self.state.as_ref() else {
+                return self.reject(action_id, "world does not exist");
+            };
+            let Some(offer) = world.market_offers.get(&offer_id).cloned() else {
+                return self.reject(action_id, "offer does not exist");
+            };
+            let Some(acceptor) = world.entities.get(&acceptor_id) else {
+                return self.reject(action_id, "acceptor does not exist");
+            };
+            if acceptor.boundary_id != offer.boundary_id {
+                return self.reject(action_id, "accept requires market co-location");
+            }
+            let Some(offerer) = world.entities.get(&offer.offerer_id) else {
+                return self.reject(action_id, "offerer does not exist");
+            };
+            if offerer.boundary_id != offer.boundary_id {
+                return self.reject(action_id, "offerer left market boundary");
+            }
+            if offer.offerer_id == acceptor_id {
+                return self.reject(action_id, "cannot accept own offer");
+            }
+            if world.holder_of(offer.offered_batch_id) != Some(offer.offerer_id) {
+                return self.reject(action_id, "offered batch no longer held");
+            }
+            let Some(payment) = world.entities.get(&payment_batch_id) else {
+                return self.reject(action_id, "payment batch does not exist");
+            };
+            if !offer.accepts_kind(payment.kind) {
+                return self.reject(action_id, "payment kind does not match offer");
+            }
+            if world.holder_of(payment_batch_id) != Some(acceptor_id) {
+                return self.reject(action_id, "acceptor does not hold payment batch");
+            }
+            if payment_batch_id == offer.offered_batch_id {
+                return self.reject(action_id, "payment cannot be the offered batch");
+            }
+            if payment.boundary_id != offer.boundary_id {
+                return self.reject(action_id, "payment batch not at market");
+            }
+            (world.world_id(), offer)
         };
-        let Some(offer) = world.market_offers.get(&offer_id).cloned() else {
-            return self.reject(action_id, "offer does not exist");
-        };
-        let Some(acceptor) = world.entities.get(&acceptor_id) else {
-            return self.reject(action_id, "acceptor does not exist");
-        };
-        if acceptor.boundary_id != offer.boundary_id {
-            return self.reject(action_id, "accept requires market co-location");
+        if deferred {
+            // M14: deferred credit requires non-Negative builders_guild stance.
+            if let Some(projection) = self.project_reputation("builders_guild", acceptor_id) {
+                if projection.stance == ReputationStance::Negative {
+                    return self.reject(action_id, "builders_guild stance rejects deferred credit");
+                }
+            }
         }
-        let Some(offerer) = world.entities.get(&offer.offerer_id) else {
-            return self.reject(action_id, "offerer does not exist");
-        };
-        if offerer.boundary_id != offer.boundary_id {
-            return self.reject(action_id, "offerer left market boundary");
-        }
-        if offer.offerer_id == acceptor_id {
-            return self.reject(action_id, "cannot accept own offer");
-        }
-        if world.holder_of(offer.offered_batch_id) != Some(offer.offerer_id) {
-            return self.reject(action_id, "offered batch no longer held");
-        }
-        let Some(payment) = world.entities.get(&payment_batch_id) else {
-            return self.reject(action_id, "payment batch does not exist");
-        };
-        if !offer.accepts_kind(payment.kind) {
-            return self.reject(action_id, "payment kind does not match offer");
-        }
-        if world.holder_of(payment_batch_id) != Some(acceptor_id) {
-            return self.reject(action_id, "acceptor does not hold payment batch");
-        }
-        if payment_batch_id == offer.offered_batch_id {
-            return self.reject(action_id, "payment cannot be the offered batch");
-        }
-        if payment.boundary_id != offer.boundary_id {
-            return self.reject(action_id, "payment batch not at market");
-        }
-        let world_id = world.world_id();
         let mut payloads = vec![
             DomainEvent::HoldingTransferred {
                 world_id,

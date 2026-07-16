@@ -3,6 +3,7 @@
 //! This binary owns the authoritative Runtime and exposes it only through the
 //! Nexus wire protocol. Clients connect; they never hold World State.
 
+mod agent_controller;
 mod creature_controller;
 mod server;
 

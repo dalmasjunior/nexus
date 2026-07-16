@@ -10,6 +10,8 @@ members = [
     "crates/nexus-testing",
     "crates/nexus-cli",
     "apps/living-world",
+    "apps/nexus-ai-observer",
+    "apps/nexus-ai-controller",
 ]
 default-members = [
     "crates/nexus-core",

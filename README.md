@@ -10,13 +10,16 @@ Living World is the first application on Nexus — the host process that keeps R
 
 ## Status
 
-Horizon III complete (Milestones 8–12 + Completion Gate) plus Creatures C0/C1.
+Horizon IV autonomy (Milestones 13–14–17 + gate) on top of Horizon III and Creatures C0/C1.
 
 - Player control of Entities (`nexus-wire` v3)
 - Crafting: Tree → WoodBatch → timed Process → Shelter
 - Practice quality, Teach / Observe (Knowledge ≠ mastery)
 - Builders Guild reputation projections (Event-derived)
 - Village Market barter + deferred Debt / default
+- Deterministic host Agents (`gatherer` / `builder`; `NEXUS_AGENTS`, default on)
+- Institutional deferred-credit gate + private `guild_record` notes
+- External AI Clients only (stubs; flags default off — no LLM in the host)
 - Forest wolf: host Controller, same-Boundary combat, loot, respawn
 - Durable journal, World Time ticker, catch-up after downtime
 
@@ -47,6 +50,8 @@ crates/nexus-persistence   durable Event journal (SQLite)
 crates/nexus-testing       test helpers
 crates/nexus-cli           terminal Client (`nexus`)
 apps/living-world          World host (`living-world`)
+apps/nexus-ai-observer     external AI observer stub (query-only)
+apps/nexus-ai-controller   external AI controller stub (allowlisted Actions)
 docs/                      constitutional documentation
 ```
 
@@ -140,7 +145,7 @@ quit
 
 Boot seeds one `forest_wolf` in the forest. Detection/attack range is the same Boundary.
 The host Controller attacks online Travelers in the forest (watch host logs / your `health=`).
-Use `fight <id>` to auto-strike until the wolf dies (or `strike` once at a time).
+Use `fight <id>` for paced auto-strikes (~1 World tick apart) until the wolf dies, or `strike` once at a time.
 Wolf: 3 HP, bite damage 1, cooldown 2 ticks, respawn 5 ticks, loot `pelt` (WoodBatch).
 
 The Client can disconnect. The host keeps the World.
@@ -149,7 +154,28 @@ World Time ticks every `NEXUS_TICK_MS` milliseconds on the host (default `1000`;
 
 Durable history is stored under `NEXUS_DATA_DIR` (default `data/living-world/events.sqlite`). Stop and restart the host; the same World continues from committed Events. Overdue schedules recover via wall-clock catch-up (`NEXUS_CATCH_UP`, `NEXUS_TICK_MS`).
 
-On boot the host ensures: at least two harvestable Trees, a forest wolf, Builders Guild policy, and a village `trader` Entity for co-op playtests.
+On boot the host ensures: at least two harvestable Trees, a forest wolf, Builders Guild policy, and village Entities `trader`, `gatherer`, and `builder`.
+
+### Horizon IV — autonomy without AI in the host
+
+Living World runs **deterministic** Agent Controllers (not an LLM). They propose ordinary Actions with `initiated_by: None`. Human Sessions that control `gatherer`/`builder` pause that agent (takeover).
+
+| Env | Default | Role |
+|-----|---------|------|
+| `NEXUS_AGENTS` | `1` | Host gatherer/builder Controllers |
+| `NEXUS_EXTERNAL_AI_OBSERVER` | `0` | Accept `ai-observer:*` Sessions (queries only; Actions rejected) |
+| `NEXUS_EXTERNAL_AI_CONTROLLER` | `0` | Accept `ai-controller:*` Sessions (allowlisted Actions) |
+
+```bash
+# optional external stubs (host flags must be 1)
+NEXUS_EXTERNAL_AI_OBSERVER=1 cargo run -p living-world
+cargo run -p nexus-ai-observer
+
+NEXUS_EXTERNAL_AI_CONTROLLER=1 cargo run -p living-world
+cargo run -p nexus-ai-controller
+```
+
+AI never runs inside the Living World process — only as external Clients.
 
 ## Quality gates
 
