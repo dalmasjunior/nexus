@@ -513,7 +513,7 @@ Ordinary rejection may remain an Action result.
 
 ## Initial Topology
 
-The World may contain:
+Milestone 2 proved movement on a minimal graph:
 
 ```text id="rdm12"
 Boundary: village
@@ -522,6 +522,8 @@ Boundary: forest
 Connection:
 village ↔ forest
 ```
+
+For the multiplayer beta target geography (two settlements, biomes, richer seed), see proposed [`ADR-0002`](adrs/ADR-0002_LIVING_WORLD_TOPOLOGY_V1.md) (`millford` / `haven` / forests / river / quarry / …). Legacy `village`↔`forest` remains valid for existing journals until an explicit migration.
 
 ## Validation
 

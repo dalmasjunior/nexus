@@ -102,6 +102,7 @@ These documents explain what Nexus is.
 | Document | Description |
 |-----------|-------------|
 | ADR-0001 | Canonical EARST semantics |
+| ADR-0002 | Living World Topology v1 (multiplayer beta) |
 | 004 | Runtime architecture |
 | 005 | World Model |
 | 006 | Entity System |
@@ -136,7 +137,7 @@ This section describes implementation details and runtime behavior.
 
 Horizon IV autonomy (deterministic host Controllers for `gatherer` / `builder`, institutional deferred-credit gate, social loop without Players) is delivered in the Living World host. Generative AI remains a **Client** concern (`015`, external stubs); it does not run inside the World host process. See `019_ROADMAP.md` (Horizon IV) and `AGENTS.md`.
 
-Horizon V: Reality Invariant Registry at [`docs/invariants/registry.toml`](invariants/registry.toml); local-workspace certification via `./scripts/certify.sh` with replay/migration corpus and explicit waivers in [`docs/certification/waivers.toml`](certification/waivers.toml); Living World Test deepen via `nexus-lwt` (growth metrics + chaos reopen; M21 still blocked — see `019` M18–M21).
+Horizon V: Reality Invariant Registry at [`docs/invariants/registry.toml`](invariants/registry.toml); local-workspace certification via `./scripts/certify.sh` with replay/migration corpus and explicit waivers in [`docs/certification/waivers.toml`](certification/waivers.toml); Living World Test deepen via `nexus-lwt` (growth metrics + chaos reopen; M21 still blocked — see `019` M18–M21). Multiplayer-beta geography target: proposed [`ADR-0002`](adrs/ADR-0002_LIVING_WORLD_TOPOLOGY_V1.md).
 
 ---
 
@@ -251,6 +252,7 @@ Accepted ADRs:
 | ADR | Title | Status |
 |-----|-------|--------|
 | ADR-0001 | Canonical EARST Semantics | Accepted |
+| ADR-0002 | Living World Topology v1 (Multiplayer Beta) | Proposed |
 
 An ADR explains:
 
@@ -340,6 +342,10 @@ The constitutional documents are:
 Canonical EARST semantics are defined by:
 
 - `adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md`
+
+Living World multiplayer-beta geography is defined by:
+
+- `adrs/ADR-0002_LIVING_WORLD_TOPOLOGY_V1.md`
 
 Every contributor should read these documents before contributing code.
 
