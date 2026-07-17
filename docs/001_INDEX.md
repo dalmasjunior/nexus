@@ -136,7 +136,7 @@ This section describes implementation details and runtime behavior.
 
 Horizon IV autonomy (deterministic host Controllers for `gatherer` / `builder`, institutional deferred-credit gate, social loop without Players) is delivered in the Living World host. Generative AI remains a **Client** concern (`015`, external stubs); it does not run inside the World host process. See `019_ROADMAP.md` (Horizon IV) and `AGENTS.md`.
 
-Horizon V: Reality Invariant Registry at [`docs/invariants/registry.toml`](invariants/registry.toml); local-workspace certification via `./scripts/certify.sh` with replay/migration corpus and explicit waivers in [`docs/certification/waivers.toml`](certification/waivers.toml); minimal Living World Test via `nexus-lwt` (see `019` M18–M20).
+Horizon V: Reality Invariant Registry at [`docs/invariants/registry.toml`](invariants/registry.toml); local-workspace certification via `./scripts/certify.sh` with replay/migration corpus and explicit waivers in [`docs/certification/waivers.toml`](certification/waivers.toml); Living World Test deepen via `nexus-lwt` (growth metrics + chaos reopen; M21 still blocked — see `019` M18–M21).
 
 ---
 

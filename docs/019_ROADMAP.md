@@ -1481,16 +1481,28 @@ Delivered (2026-07):
   * identity migration (`sqlite_identity_reopen` + schema/protocol versions);
   * explicit stage waivers in `docs/certification/waivers.toml` (property / performance / chaos);
   * enriched `target/certification/report.json` (`artifact_hash`, replay hashes, migrations, waivers, invariant gates).
-* M20 — **Living World Test mínimo established**:
+* M20 — **Living World Test deepen (still not roadmap-scale)**:
   * `AgentController` shared in `nexus-runtime`;
   * lab CLI `nexus-lwt` (`seed` / `tick` / `verify` / `run`);
   * durable journal under `NEXUS_LWT_DATA_DIR` (default `data/living-world-test`);
+  * seed load: extra Trees, forest Creature, `trader` + laborers, gatherer/builder;
+  * `run`: mid-lab chaos kill/reopen + continued ticks;
+  * `lab-report.json`: entity/schedule counts, `journal_bytes`, tick/verify timings, chaos/recovery;
   * verify: invariant scan + full replay hash + snapshot presence + recovery reopen;
-  * wired into `./scripts/certify.sh` (CI data dir `target/living-world-test-ci`).
+  * wired into `./scripts/certify.sh` (CI data dir `target/living-world-test-ci`, `--count 50`).
 
 `local-workspace` is **not** full “World Certified” production status. M20 lab is small-scale (not 1k Entities).
 
-Still out of scope: M20 at roadmap scale, M21 partitioning, real property/chaos/perf, AI outage, rule migration drills.
+M20 exit drills still open: runtime upgrade, rule migration, AI provider outage. Persistence recovery, full replay, and a minimal chaos kill/reopen cycle are covered.
+
+**M21 remains blocked.** Preconditions not met:
+
+* profiling has not identified a real bottleneck (perf stage still waived);
+* consistency boundaries / fencing / cross-partition workflows are undocumented and unimplemented;
+* Stream ownership is trivially single-Stream (no multi-writer model);
+* failover tests exist only as journal reopen, not partition writer failover.
+
+Still out of scope: M20 at roadmap scale (1k Entities), M21 partitioning, full property/perf/chaos suites, AI outage drill, rule migration drill.
 
 ---
 
@@ -1644,6 +1656,8 @@ It begins only when:
 * failover tests exist;
 * fencing is implemented;
 * cross-partition workflows are modeled.
+
+**Workspace status (2026-07):** blocked. M20 deepen supplies growth metrics (`entity_count`, `schedule_count`, `journal_bytes`, timings) and a journal kill/reopen chaos cycle, but does **not** constitute a measured bottleneck, fencing, or partition failover. Do not start M21 until those preconditions are satisfied with evidence.
 
 ## Possible Partition Boundaries
 

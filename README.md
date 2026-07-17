@@ -10,7 +10,7 @@ Living World is the first application on Nexus — the host process that keeps R
 
 ## Status
 
-Horizon V (M18 registry, M19 local-workspace certification, M20 minimal Living World Test) on top of Horizon IV autonomy, Horizon III, and Creatures C0/C1.
+Horizon V (M18 registry, M19 local-workspace certification, M20 deepen Living World Test) on top of Horizon IV autonomy, Horizon III, and Creatures C0/C1. M21 partitioning remains blocked pending a measured bottleneck.
 
 - Player control of Entities (`nexus-wire` v3)
 - Crafting: Tree → WoodBatch → timed Process → Shelter
@@ -179,19 +179,20 @@ AI never runs inside the Living World process — only as external Clients.
 
 ## Quality gates
 
-Preferred (Horizon V local-workspace certification + minimal Living World Test):
+Preferred (Horizon V local-workspace certification + Living World Test):
 
 ```bash
 ./scripts/certify.sh
 # writes target/certification/report.json
 # includes replay hashes, identity migration, waivers, artifact_hash
-# runs nexus-lwt lab under target/living-world-test-ci
+# runs nexus-lwt deepen lab under target/living-world-test-ci
 ```
 
 Living World Test lab (manual):
 
 ```bash
-cargo run -p nexus-testing --bin nexus-lwt -- run --count 50
+cargo run -p nexus-testing --bin nexus-lwt -- run --count 80
+# lab-report.json: growth metrics + chaos kill/reopen
 ```
 
 Equivalent individual gates:

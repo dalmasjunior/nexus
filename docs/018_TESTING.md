@@ -2300,7 +2300,7 @@ It is not a finite test case.
 
 It is an enduring laboratory World.
 
-**Implementation status (2026-07):** a minimal laboratory is established via `cargo run -p nexus-testing --bin nexus-lwt` (seed / tick / verify / run). It exercises durable journal continuity, Agent Controllers without Clients, invariant registry gates, full replay hash equality, Snapshot presence, and reopen recovery. Roadmap-scale populations, chaos, and upgrade drills remain future increments (see `019_ROADMAP.md` M20).
+**Implementation status (2026-07):** laboratory via `cargo run -p nexus-testing --bin nexus-lwt` (seed / tick / verify / run). Deepen slice: denser seed (extra Trees, Creature, trader/laborers), mid-run chaos kill/reopen, growth metrics in `lab-report.json` (`entity_count`, `schedule_count`, `journal_bytes`, tick/verify timings). Still exercises Agent Controllers without Clients, invariant registry gates, full replay hash equality, Snapshot presence, and recovery reopen. Roadmap-scale populations (1k Entities), runtime upgrade / rule migration / AI outage drills remain future increments. M21 partitioning stays blocked until profiling shows a real bottleneck (see `019_ROADMAP.md` M20–M21).
 
 ---
 

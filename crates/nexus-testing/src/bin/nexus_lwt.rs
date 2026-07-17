@@ -102,7 +102,7 @@ fn print_usage() {
            seed              bootstrap durable lab World\n\
            tick [--count N]  advance World Time + agents (default {DEFAULT_TICK_COUNT})\n\
            verify            replay / snapshot / recovery / invariant scan\n\
-           run [--count N]   seed → tick → verify → write report\n\
+           run [--count N]   seed → tick → chaos reopen → tick → verify → report\n\
          \n\
          Env:\n\
            NEXUS_LWT_DATA_DIR   lab data dir (default data/living-world-test)\n\

@@ -94,15 +94,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 O report inclui replay hashes, migration identity, `artifact_hash` e stages waived (property/perf/chaos). Invariante fundacional `untested`/`partial` sem waiver de invariant falha a cert.
 
-## Living World Test (M20 mínimo)
+## Living World Test (M20 deepen)
 
 ```bash
-cargo run -p nexus-testing --bin nexus-lwt -- run --count 50
+cargo run -p nexus-testing --bin nexus-lwt -- run --count 80
 # data:   $NEXUS_LWT_DATA_DIR (default data/living-world-test)
 # report: $NEXUS_LWT_REPORT (default target/living-world-test/lab-report.json)
 ```
 
-Comandos: `seed`, `tick [--count N]`, `verify`, `run`. O lab avança Time + Agent Controllers sem Clients; `verify` checa registry, replay hash, snapshots e recovery.
+Comandos: `seed`, `tick [--count N]`, `verify`, `run`. O `run` faz seed → ticks → chaos kill/reopen → ticks → verify. Seed inclui Trees extras, Creature, `trader`/`laborer-*`, gatherer/builder. O report traz `entity_count`, `schedule_count`, `journal_bytes`, `tick_ms`/`verify_ms`, `chaos`, `recovery`.
+
+M21 (partitioning) permanece bloqueado: sem bottleneck medido, fencing, nem failover de writer.
 
 ## Como buildar
 

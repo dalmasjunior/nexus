@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Local-workspace World certification (Horizon V / M19–M20).
+# Local-workspace World certification (Horizon V / M19–M20 deepen).
 # Stages: compile → static → tests → docs → registry → replay/migration → LWT → report.
-# Property / performance / chaos stages are declared in docs/certification/waivers.toml.
+# Property / performance / full chaos stages remain waived; LWT includes kill/reopen chaos.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,10 +37,10 @@ echo "==> [replay+migration] corpus + enriched report"
 cargo test -p nexus-testing certification -- --nocapture
 cargo run -p nexus-testing --bin nexus-cert-report -- "$REPORT_DIR"
 
-echo "==> [living-world-test] minimal lab (M20)"
+echo "==> [living-world-test] deepen lab (M20)"
 rm -rf "$LWT_DATA_DIR"
 NEXUS_LWT_DATA_DIR="$LWT_DATA_DIR" NEXUS_LWT_REPORT="$LWT_REPORT" \
-  cargo run -p nexus-testing --bin nexus-lwt -- run --count 30
+  cargo run -p nexus-testing --bin nexus-lwt -- run --count 50
 
 if [[ -f docs/certification/waivers.toml ]]; then
   echo "==> [waived stages] (not executed)"
