@@ -6,6 +6,7 @@
 
 pub mod certification;
 pub mod invariants;
+pub mod living_world_test;
 pub mod waivers;
 
 use nexus_core::ActionId;

@@ -18,7 +18,8 @@ use nexus_protocol::{
 use nexus_runtime::{ActionResult, Runtime, StoredActionOutcome};
 use tracing::{info, warn};
 
-use crate::agent_controller::AgentController;
+use nexus_runtime::AgentController;
+
 use crate::creature_controller::CreatureController;
 
 /// Boots or restores a durable playable World and accepts Client connections forever.

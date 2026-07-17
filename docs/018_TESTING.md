@@ -2300,6 +2300,8 @@ It is not a finite test case.
 
 It is an enduring laboratory World.
 
+**Implementation status (2026-07):** a minimal laboratory is established via `cargo run -p nexus-testing --bin nexus-lwt` (seed / tick / verify / run). It exercises durable journal continuity, Agent Controllers without Clients, invariant registry gates, full replay hash equality, Snapshot presence, and reopen recovery. Roadmap-scale populations, chaos, and upgrade drills remain future increments (see `019_ROADMAP.md` M20).
+
 ---
 
 # Purpose of The Living World Test

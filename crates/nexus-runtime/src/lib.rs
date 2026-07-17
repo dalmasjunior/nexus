@@ -4,9 +4,11 @@
 
 #![forbid(unsafe_code)]
 
+mod agents;
 mod resolution;
 mod result;
 
+pub use agents::AgentController;
 pub use nexus_persistence::{StoredActionOutcome, StoredObserver};
 pub use resolution::Runtime;
 pub use result::{AcceptedAction, ActionResult};
@@ -302,6 +304,90 @@ mod tests {
         assert_eq!(
             &runtime.rebuild().expect("rebuild"),
             runtime.state().expect("state")
+        );
+    }
+
+    #[test]
+    fn reopen_does_not_reuse_reserved_regrowth_schedule_ids() {
+        let dir = tempfile::TempDir::new().expect("temp");
+        let path = dir.path().join("world.sqlite");
+        {
+            let mut runtime =
+                Runtime::open_or_bootstrap_sqlite(&path, "seed", "traveler").expect("boot");
+            runtime
+                .ensure_harvestable_trees(Runtime::forest_tree_target())
+                .expect("ensure trees");
+            mature_bootstrap_tree(&mut runtime);
+            let tree_id = runtime
+                .state()
+                .expect("state")
+                .entities
+                .values()
+                .find(|entity| entity.kind == EntityKind::Tree)
+                .expect("tree")
+                .id;
+            let revision = runtime.state().expect("state").revision;
+            let move_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::MoveEntity {
+                        action_id: move_id,
+                        entity_id: EntityId::new(1),
+                        to_boundary_id: BoundaryId::new(2),
+                        expected_revision: revision,
+                        initiated_by: None,
+                    })
+                    .expect("move")
+                    .is_accepted()
+            );
+            let harvest_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::HarvestTree {
+                        action_id: harvest_id,
+                        tree_id,
+                        harvester_id: EntityId::new(1),
+                        initiated_by: None,
+                    })
+                    .expect("harvest")
+                    .is_accepted()
+            );
+            let now = runtime.state().expect("state").clock.time.get();
+            let finish_id = runtime.next_action_id();
+            assert!(
+                runtime
+                    .submit(Action::AdvanceTime {
+                        action_id: finish_id,
+                        target: WorldTime::new(now + HARVEST_DELAY),
+                    })
+                    .expect("finish harvest")
+                    .is_accepted()
+            );
+            assert!(
+                runtime
+                    .state()
+                    .expect("state")
+                    .schedules
+                    .values()
+                    .any(|schedule| matches!(schedule.kind, ScheduleKind::RegrowForest { .. })),
+                "harvest should reserve regrowth schedule identities"
+            );
+        }
+
+        let mut runtime = Runtime::open_sqlite(&path).expect("reopen");
+        runtime
+            .ensure_harvestable_trees(Runtime::forest_tree_target())
+            .expect("ensure after reopen must not collide with reserved schedule ids");
+        let plant_id = runtime.next_action_id();
+        assert!(
+            runtime
+                .submit(Action::PlantSapling {
+                    action_id: plant_id,
+                    name: "oak-reopen".into(),
+                })
+                .expect("plant")
+                .is_accepted(),
+            "new plant after reopen must allocate a free schedule identity"
         );
     }
 

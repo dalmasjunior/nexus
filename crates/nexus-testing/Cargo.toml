@@ -24,5 +24,9 @@ toml = { workspace = true }
 name = "nexus-cert-report"
 path = "src/bin/cert_report.rs"
 
+[[bin]]
+name = "nexus-lwt"
+path = "src/bin/nexus_lwt.rs"
+
 [lints]
 workspace = true

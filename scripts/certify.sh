@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Local-workspace World certification (Horizon V / M19).
-# Stages: compile → static → tests → docs → registry → replay/migration → report.
+# Local-workspace World certification (Horizon V / M19–M20).
+# Stages: compile → static → tests → docs → registry → replay/migration → LWT → report.
 # Property / performance / chaos stages are declared in docs/certification/waivers.toml.
 set -euo pipefail
 
@@ -8,6 +8,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 REPORT_DIR="${NEXUS_CERT_DIR:-target/certification}"
+LWT_DATA_DIR="${NEXUS_LWT_DATA_DIR:-target/living-world-test-ci}"
+LWT_REPORT="${NEXUS_LWT_REPORT:-target/living-world-test/lab-report.json}"
 mkdir -p "$REPORT_DIR"
 
 echo "==> [compile] fmt"
@@ -35,6 +37,11 @@ echo "==> [replay+migration] corpus + enriched report"
 cargo test -p nexus-testing certification -- --nocapture
 cargo run -p nexus-testing --bin nexus-cert-report -- "$REPORT_DIR"
 
+echo "==> [living-world-test] minimal lab (M20)"
+rm -rf "$LWT_DATA_DIR"
+NEXUS_LWT_DATA_DIR="$LWT_DATA_DIR" NEXUS_LWT_REPORT="$LWT_REPORT" \
+  cargo run -p nexus-testing --bin nexus-lwt -- run --count 30
+
 if [[ -f docs/certification/waivers.toml ]]; then
   echo "==> [waived stages] (not executed)"
   # shellcheck disable=SC2016
@@ -43,3 +50,4 @@ fi
 
 echo "local-workspace certification passed"
 echo "artifact: ${REPORT_DIR}/report.json"
+echo "lab report: ${LWT_REPORT}"

@@ -1481,10 +1481,16 @@ Delivered (2026-07):
   * identity migration (`sqlite_identity_reopen` + schema/protocol versions);
   * explicit stage waivers in `docs/certification/waivers.toml` (property / performance / chaos);
   * enriched `target/certification/report.json` (`artifact_hash`, replay hashes, migrations, waivers, invariant gates).
+* M20 — **Living World Test mínimo established**:
+  * `AgentController` shared in `nexus-runtime`;
+  * lab CLI `nexus-lwt` (`seed` / `tick` / `verify` / `run`);
+  * durable journal under `NEXUS_LWT_DATA_DIR` (default `data/living-world-test`);
+  * verify: invariant scan + full replay hash + snapshot presence + recovery reopen;
+  * wired into `./scripts/certify.sh` (CI data dir `target/living-world-test-ci`).
 
-`local-workspace` is **not** full “World Certified” production status.
+`local-workspace` is **not** full “World Certified” production status. M20 lab is small-scale (not 1k Entities).
 
-Still out of scope: M20 Living World Test at scale, M21 partitioning, real property/chaos/perf suites (currently waived).
+Still out of scope: M20 at roadmap scale, M21 partitioning, real property/chaos/perf, AI outage, rule migration drills.
 
 ---
 

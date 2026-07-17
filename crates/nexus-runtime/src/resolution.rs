@@ -326,6 +326,19 @@ impl Runtime {
                         next_schedule_id = next_schedule_id.max(schedule_id.get() + 1);
                     }
                 }
+                DomainEvent::ForestRegrowthScheduled {
+                    schedule_id,
+                    sapling_id,
+                    maturation_schedule_id,
+                    ..
+                } => {
+                    // Reserved maturation / sapling identities are allocated before they
+                    // appear in State; reopen must not reuse them.
+                    next_schedule_id = next_schedule_id
+                        .max(schedule_id.get() + 1)
+                        .max(maturation_schedule_id.get() + 1);
+                    next_entity_id = next_entity_id.max(sapling_id.get() + 1);
+                }
                 DomainEvent::LootGenerated { batch_id, .. } => {
                     next_entity_id = next_entity_id.max(batch_id.get() + 1);
                 }
@@ -365,6 +378,17 @@ impl Runtime {
                 DomainEvent::CraftingProcessCompleted { shelter_id, .. } => {
                     next_entity_id = next_entity_id.max(shelter_id.get() + 1);
                 }
+                DomainEvent::OfferCreated { offer_id, .. } => {
+                    next_entity_id = next_entity_id.max(offer_id.get() + 1);
+                }
+                DomainEvent::DebtCreated {
+                    debt_id,
+                    schedule_id,
+                    ..
+                } => {
+                    next_entity_id = next_entity_id.max(debt_id.get() + 1);
+                    next_schedule_id = next_schedule_id.max(schedule_id.get() + 1);
+                }
                 DomainEvent::PlayerCreated { player_id, .. } => {
                     next_player_id = next_player_id.max(player_id.get() + 1);
                 }
@@ -375,6 +399,15 @@ impl Runtime {
             }
             if let Ok(Some(outcome)) = journal.resolve_action_outcome(event.action_id) {
                 action_results.insert(event.action_id, action_result_from_persisted(&outcome));
+            }
+        }
+
+        if let Some(world) = &state {
+            for schedule_id in world.schedules.keys() {
+                next_schedule_id = next_schedule_id.max(schedule_id.get() + 1);
+            }
+            for entity_id in world.entities.keys() {
+                next_entity_id = next_entity_id.max(entity_id.get() + 1);
             }
         }
 
@@ -518,6 +551,19 @@ impl Runtime {
             "snapshot created"
         );
         Ok(snapshot_id)
+    }
+
+    /// Returns how many Snapshots exist for the current World (durable journal only).
+    pub fn snapshot_count(&self) -> NexusResult<usize> {
+        let Some(journal) = &self.journal else {
+            return Err(NexusError::Persistence(
+                "snapshot_count requires durable journal".into(),
+            ));
+        };
+        let Some(state) = &self.state else {
+            return Err(NexusError::NotFound("world"));
+        };
+        Ok(journal.list_snapshots(state.world_id())?.len())
     }
 
     /// Creates a Snapshot when enough commits have accrued since the last one.

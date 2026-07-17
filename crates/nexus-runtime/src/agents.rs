@@ -1,4 +1,4 @@
-//! Host-side deterministic Agent Controllers (Horizon IV / M13–M17).
+//! Deterministic Agent Controllers (Horizon IV / M13–M17).
 //!
 //! Proposes ordinary Actions with `initiated_by: None`. Never mutates State
 //! and never emits Events directly. Skips an Entity when a connected Player
@@ -8,8 +8,10 @@ use std::collections::HashSet;
 
 use nexus_core::{ActionId, BoundaryId, EntityId, PlayerId, Revision};
 use nexus_domain::{Action, EntityKind, RECIPE_SHELTER_V1, ReputationStance, ScheduleKind};
-use nexus_runtime::{ActionResult, Runtime};
 use tracing::{debug, info, warn};
+
+use crate::Runtime;
+use crate::result::ActionResult;
 
 const GUILD_RECORD_LABEL: &str = "guild_record";
 const GATHERER_NAME: &str = "gatherer";
@@ -752,12 +754,12 @@ fn submit_guild_note(runtime: &mut Runtime, author_id: EntityId, subject_id: Ent
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Runtime;
     use nexus_events::{
         DomainEvent, EVENT_CRAFTING_PROCESS_COMPLETED, EVENT_DEBT_DEFAULTED,
         EVENT_EXCHANGE_COMPLETED, EVENT_OFFER_ACCEPTED, EVENT_PRIVATE_REPUTATION_NOTE_RECORDED,
         EVENT_RECIPE_KNOWLEDGE_ACQUIRED, EVENT_TREE_HARVESTED,
     };
-    use nexus_runtime::Runtime;
 
     #[test]
     #[allow(clippy::too_many_lines)]

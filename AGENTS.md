@@ -94,6 +94,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 O report inclui replay hashes, migration identity, `artifact_hash` e stages waived (property/perf/chaos). Invariante fundacional `untested`/`partial` sem waiver de invariant falha a cert.
 
+## Living World Test (M20 mínimo)
+
+```bash
+cargo run -p nexus-testing --bin nexus-lwt -- run --count 50
+# data:   $NEXUS_LWT_DATA_DIR (default data/living-world-test)
+# report: $NEXUS_LWT_REPORT (default target/living-world-test/lab-report.json)
+```
+
+Comandos: `seed`, `tick [--count N]`, `verify`, `run`. O lab avança Time + Agent Controllers sem Clients; `verify` checa registry, replay hash, snapshots e recovery.
+
 ## Como buildar
 
 ```bash
@@ -111,6 +121,8 @@ cargo build --workspace
 - `NEXUS_AGENTS` — Controllers determinísticos gatherer/builder no host (padrão `1`; `0` desliga)
 - `NEXUS_EXTERNAL_AI_OBSERVER` — aceita Session `ai-observer:*` query-only (padrão `0`)
 - `NEXUS_EXTERNAL_AI_CONTROLLER` — aceita Session `ai-controller:*` com allowlist de Actions (padrão `0`)
+- `NEXUS_LWT_DATA_DIR` — journal do Living World Test (padrão `data/living-world-test`)
+- `NEXUS_LWT_REPORT` — path do `lab-report.json` (padrão `target/living-world-test/lab-report.json`)
 
 ## Banco de dados
 
