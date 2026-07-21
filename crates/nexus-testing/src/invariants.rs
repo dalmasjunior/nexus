@@ -3,7 +3,7 @@
 //! Loads the machine-readable registry from `docs/invariants/registry.toml`
 //! and validates completeness for local-workspace certification.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -69,8 +69,11 @@ pub struct InvariantEntry {
     pub docs: Vec<String>,
     /// Enforcement locations (code or process).
     pub enforcement: Vec<String>,
-    /// Automated verification references (test paths).
+    /// Automated verification references (test paths; human-oriented).
     pub tests: Vec<String>,
+    /// Stable evidence IDs bound to the compiled catalog.
+    #[serde(default)]
+    pub evidence: Vec<String>,
     /// Runtime assertion strategy labels.
     pub runtime_assertions: Vec<String>,
     /// Severity classification.
@@ -176,6 +179,9 @@ impl InvariantRegistry {
             }
             if entry.tests.is_empty() {
                 messages.push(format!("{}: tests empty (need >= 1)", entry.id));
+            }
+            if entry.evidence.is_empty() {
+                messages.push(format!("{}: evidence empty (need >= 1)", entry.id));
             }
             if entry.runtime_assertions.is_empty() {
                 messages.push(format!("{}: runtime_assertions empty", entry.id));
@@ -292,7 +298,17 @@ impl InvariantRegistry {
         registry
             .validate_blocking_waivers(&waived)
             .map_err(|error| error.to_string())?;
+        crate::evidence::validate_evidence_bindings(&registry.evidence_map())?;
         Ok(registry)
+    }
+
+    /// Returns invariant id → evidence id list in registry order.
+    #[must_use]
+    pub fn evidence_map(&self) -> BTreeMap<String, Vec<String>> {
+        self.invariant
+            .iter()
+            .map(|entry| (entry.id.clone(), entry.evidence.clone()))
+            .collect()
     }
 
     /// Returns invariant id → certification_status pairs in registry order.
@@ -349,6 +365,7 @@ twelve_law = "x"
 docs = ["docs/019_ROADMAP.md"]
 enforcement = ["x"]
 tests = []
+evidence = ["EVID-FIXTURE"]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
 exceptions = []
@@ -382,6 +399,7 @@ twelve_law = "x"
 docs = ["docs/019_ROADMAP.md"]
 enforcement = ["x"]
 tests = ["t"]
+evidence = ["EVID-FIXTURE"]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
 exceptions = []
@@ -443,6 +461,7 @@ twelve_law = "x"
 docs = ["docs/019_ROADMAP.md"]
 enforcement = ["x"]
 tests = ["t"]
+evidence = ["EVID-FIXTURE"]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
 exceptions = []
@@ -473,6 +492,7 @@ twelve_law = "x"
 docs = ["docs/019_ROADMAP.md"]
 enforcement = ["x"]
 tests = ["t"]
+evidence = ["EVID-FIXTURE"]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
 exceptions = []

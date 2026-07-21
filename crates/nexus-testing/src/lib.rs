@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod certification;
+pub mod evidence;
 pub mod invariants;
 pub mod living_world_test;
 pub mod waivers;

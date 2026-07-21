@@ -248,6 +248,7 @@ mod tests {
                     docs: vec!["docs/019_ROADMAP.md".into()],
                     enforcement: vec!["e".into()],
                     tests: vec!["t".into()],
+                    evidence: vec![format!("EVID-TEST-{id}")],
                     runtime_assertions: vec!["none_yet".into()],
                     severity: "blocking".into(),
                     exceptions: vec![],
