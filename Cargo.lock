@@ -231,6 +231,7 @@ dependencies = [
  "nexus-events",
  "nexus-protocol",
  "nexus-runtime",
+ "serde_json",
  "sha2",
  "tracing",
  "tracing-subscriber",
@@ -347,6 +348,7 @@ dependencies = [
  "nexus-domain",
  "nexus-events",
  "nexus-persistence",
+ "serde_json",
  "tempfile",
  "tracing",
 ]

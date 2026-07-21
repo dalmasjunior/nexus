@@ -42,6 +42,25 @@ pub struct AppendBatch {
     pub action_outcomes: Vec<PersistedActionOutcome>,
     /// When set, the stream revision before append must equal this value.
     pub expected_stream_revision: Option<u64>,
+    /// Optional Client Action binding persisted in the same transaction.
+    pub client_action: Option<ClientActionBinding>,
+}
+
+/// Client-facing idempotency binding (ADR public-alpha M1.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientActionBinding {
+    /// Authoritative Player subject.
+    pub player_id: u64,
+    /// Client-chosen Action identity.
+    pub client_action_id: u64,
+    /// Observer that submitted (for resolve queries).
+    pub observer_id: u64,
+    /// Canonical hash of the Client Action payload.
+    pub payload_hash: [u8; 32],
+    /// Host-internal Action identity allocated for this submission.
+    pub internal_action_id: u64,
+    /// Serialized outcome JSON (`StoredActionOutcome` shape).
+    pub outcome_json: String,
 }
 
 /// Storage-agnostic durable Event journal.

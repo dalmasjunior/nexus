@@ -15,7 +15,7 @@ use nexus_protocol::{
     ActionOutcome, ClientAction, ClientMessage, PROTOCOL_NAME, PROTOCOL_VERSION, QueryResultBody,
     ServerMessage, SessionCredential, SessionRole, decode_line, encode_line,
 };
-use nexus_runtime::{ActionResult, Runtime, StoredActionOutcome};
+use nexus_runtime::{ActionResult, PendingClientAction, Runtime, StoredActionOutcome};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
@@ -389,6 +389,7 @@ fn dispatch(
                 )?;
                 return Ok(false);
             };
+            let payload_hash = hash_client_action(&action);
             let outcome = match action {
                 ClientAction::Move {
                     to_boundary,
@@ -398,47 +399,54 @@ fn dispatch(
                     observer,
                     player,
                     action_id,
+                    payload_hash,
                     &to_boundary,
                     expected_revision,
                 ),
                 ClientAction::RevokeControl => {
-                    submit_revoke_control(host, observer, player, action_id)
+                    submit_revoke_control(host, observer, player, action_id, payload_hash)
                 }
                 ClientAction::HarvestTree { tree_id } => {
-                    submit_harvest_tree(host, observer, player, action_id, tree_id)
+                    submit_harvest_tree(host, observer, player, action_id, payload_hash, tree_id)
                 }
                 ClientAction::CancelHarvestProcess => {
-                    submit_cancel_harvest(host, observer, player, action_id)
+                    submit_cancel_harvest(host, observer, player, action_id, payload_hash)
                 }
                 ClientAction::LearnShelterRecipe => {
-                    submit_learn_recipe(host, observer, player, action_id)
+                    submit_learn_recipe(host, observer, player, action_id, payload_hash)
                 }
                 ClientAction::StartBuildShelter => {
-                    submit_start_build(host, observer, player, action_id)
+                    submit_start_build(host, observer, player, action_id, payload_hash)
                 }
                 ClientAction::CancelCraftingProcess => {
-                    submit_cancel_craft(host, observer, player, action_id)
+                    submit_cancel_craft(host, observer, player, action_id, payload_hash)
                 }
                 ClientAction::TeachShelterRecipe { learner_id } => {
-                    submit_teach(host, observer, player, action_id, learner_id)
+                    submit_teach(host, observer, player, action_id, payload_hash, learner_id)
                 }
                 ClientAction::ObserveShelterBuild => {
-                    submit_observe(host, observer, player, action_id)
+                    submit_observe(host, observer, player, action_id, payload_hash)
                 }
                 ClientAction::CreateBarterOffer => {
-                    submit_create_offer(host, observer, player, action_id)
+                    submit_create_offer(host, observer, player, action_id, payload_hash)
                 }
-                ClientAction::AcceptOffer { offer_id, deferred } => {
-                    submit_accept_offer(host, observer, player, action_id, offer_id, deferred)
-                }
+                ClientAction::AcceptOffer { offer_id, deferred } => submit_accept_offer(
+                    host,
+                    observer,
+                    player,
+                    action_id,
+                    payload_hash,
+                    offer_id,
+                    deferred,
+                ),
                 ClientAction::CancelOffer { offer_id } => {
-                    submit_cancel_offer(host, observer, player, action_id, offer_id)
+                    submit_cancel_offer(host, observer, player, action_id, payload_hash, offer_id)
                 }
                 ClientAction::RepayDebt { debt_id } => {
-                    submit_repay_debt(host, observer, player, action_id, debt_id)
+                    submit_repay_debt(host, observer, player, action_id, payload_hash, debt_id)
                 }
                 ClientAction::Attack { target_id } => {
-                    submit_attack(host, observer, player, action_id, target_id)
+                    submit_attack(host, observer, player, action_id, payload_hash, target_id)
                 }
             };
             send(
@@ -986,15 +994,15 @@ fn submit_move(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
     to_boundary: &str,
     expected_revision: u64,
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
 
     let (entity_id, to_boundary_id) = {
@@ -1024,8 +1032,14 @@ fn submit_move(
         initiated_by: Some(player_id),
     };
 
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn snapshot_every_commits() -> u64 {
@@ -1040,14 +1054,14 @@ fn submit_harvest_tree(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
     requested_tree_id: Option<u64>,
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let Some(state) = host.runtime.state() else {
         return ActionOutcome::Rejected {
@@ -1096,8 +1110,14 @@ fn submit_harvest_tree(
         harvester_id,
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_cancel_harvest(
@@ -1105,13 +1125,13 @@ fn submit_cancel_harvest(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let Some(state) = host.runtime.state() else {
         return ActionOutcome::Rejected {
@@ -1144,8 +1164,14 @@ fn submit_cancel_harvest(
         process_id,
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_learn_recipe(
@@ -1153,13 +1179,13 @@ fn submit_learn_recipe(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let Some(state) = host.runtime.state() else {
         return ActionOutcome::Rejected {
@@ -1176,8 +1202,14 @@ fn submit_learn_recipe(
         entity_id,
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_start_build(
@@ -1185,13 +1217,13 @@ fn submit_start_build(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let Some(state) = host.runtime.state() else {
         return ActionOutcome::Rejected {
@@ -1214,8 +1246,14 @@ fn submit_start_build(
         wood_batch_id,
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_cancel_craft(
@@ -1223,13 +1261,13 @@ fn submit_cancel_craft(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let Some(state) = host.runtime.state() else {
         return ActionOutcome::Rejected {
@@ -1264,8 +1302,14 @@ fn submit_cancel_craft(
         process_id,
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_teach(
@@ -1273,14 +1317,14 @@ fn submit_teach(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
     learner_id: u64,
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let Some(state) = host.runtime.state() else {
         return ActionOutcome::Rejected {
@@ -1298,8 +1342,14 @@ fn submit_teach(
         learner_id: EntityId::new(learner_id),
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_observe(
@@ -1307,13 +1357,13 @@ fn submit_observe(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let Some(state) = host.runtime.state() else {
         return ActionOutcome::Rejected {
@@ -1347,8 +1397,14 @@ fn submit_observe(
         process_id,
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_create_offer(
@@ -1356,13 +1412,13 @@ fn submit_create_offer(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let Some(state) = host.runtime.state() else {
         return ActionOutcome::Rejected {
@@ -1385,8 +1441,14 @@ fn submit_create_offer(
         offered_batch_id,
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_accept_offer(
@@ -1394,15 +1456,15 @@ fn submit_accept_offer(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
     offer_id: u64,
     deferred: bool,
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let Some(state) = host.runtime.state() else {
         return ActionOutcome::Rejected {
@@ -1427,8 +1489,14 @@ fn submit_accept_offer(
         deferred,
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_cancel_offer(
@@ -1436,22 +1504,28 @@ fn submit_cancel_offer(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
     offer_id: u64,
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let action = Action::CancelOffer {
         action_id: host.runtime.next_action_id(),
         offer_id: EntityId::new(offer_id),
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_repay_debt(
@@ -1459,14 +1533,14 @@ fn submit_repay_debt(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
     debt_id: u64,
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let Some(state) = host.runtime.state() else {
         return ActionOutcome::Rejected {
@@ -1484,8 +1558,14 @@ fn submit_repay_debt(
         payer_id: debtor_entity,
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_attack(
@@ -1493,14 +1573,14 @@ fn submit_attack(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
     target_id: u64,
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
     let Some(state) = host.runtime.state() else {
         return ActionOutcome::Rejected {
@@ -1518,8 +1598,14 @@ fn submit_attack(
         target_id: EntityId::new(target_id),
         initiated_by: Some(player_id),
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_revoke_control(
@@ -1527,13 +1613,13 @@ fn submit_revoke_control(
     observer_id: ObserverId,
     player_id: PlayerId,
     client_action_id: u64,
+    payload_hash: [u8; 32],
 ) -> ActionOutcome {
     let mut host = host.lock().expect("host lock");
-    if let Ok(Some(existing)) = host
-        .runtime
-        .observer_action_outcome(observer_id, client_action_id)
+    if let Some(outcome) =
+        lookup_client_outcome(&mut host, player_id, client_action_id, &payload_hash)
     {
-        return stored_to_wire(existing);
+        return outcome;
     }
 
     let Some(state) = host.runtime.state() else {
@@ -1552,8 +1638,14 @@ fn submit_revoke_control(
         player_id,
         entity_id,
     };
-    let outcome = submit_action(&mut host, action);
-    remember_outcome(&mut host, observer_id, client_action_id, outcome)
+    submit_client_action(
+        &mut host,
+        observer_id,
+        player_id,
+        client_action_id,
+        payload_hash,
+        action,
+    )
 }
 
 fn submit_action(host: &mut WorldHost, action: Action) -> ActionOutcome {
@@ -1567,18 +1659,49 @@ fn submit_action(host: &mut WorldHost, action: Action) -> ActionOutcome {
     }
 }
 
-fn remember_outcome(
+fn lookup_client_outcome(
+    host: &mut WorldHost,
+    player_id: PlayerId,
+    client_action_id: u64,
+    payload_hash: &[u8; 32],
+) -> Option<ActionOutcome> {
+    let Ok(Some((stored_hash, existing))) = host
+        .runtime
+        .client_action_outcome(player_id, client_action_id)
+    else {
+        return None;
+    };
+    if stored_hash.as_slice() != payload_hash.as_slice() {
+        return Some(ActionOutcome::Rejected {
+            reason: "idempotency_key_reused_with_different_payload".into(),
+        });
+    }
+    Some(stored_to_wire(existing))
+}
+
+fn submit_client_action(
     host: &mut WorldHost,
     observer_id: ObserverId,
+    player_id: PlayerId,
     client_action_id: u64,
-    outcome: ActionOutcome,
+    payload_hash: [u8; 32],
+    action: Action,
 ) -> ActionOutcome {
-    let _ = host.runtime.remember_observer_action(
-        observer_id,
+    host.runtime.begin_client_action(PendingClientAction {
+        player_id,
         client_action_id,
-        &wire_to_stored(&outcome),
-    );
-    outcome
+        observer_id,
+        payload_hash,
+    });
+    submit_action(host, action)
+}
+
+fn hash_client_action(action: &ClientAction) -> [u8; 32] {
+    let encoded = serde_json::to_vec(action).unwrap_or_default();
+    let digest = Sha256::digest(encoded);
+    let mut out = [0_u8; 32];
+    out.copy_from_slice(&digest);
+    out
 }
 
 fn resolve_outcome(
@@ -1679,16 +1802,6 @@ fn stored_to_wire(outcome: StoredActionOutcome) -> ActionOutcome {
         StoredActionOutcome::Accepted => ActionOutcome::Accepted,
         StoredActionOutcome::Duplicate => ActionOutcome::Duplicate,
         StoredActionOutcome::Rejected { reason } => ActionOutcome::Rejected { reason },
-    }
-}
-
-fn wire_to_stored(outcome: &ActionOutcome) -> StoredActionOutcome {
-    match outcome {
-        ActionOutcome::Accepted => StoredActionOutcome::Accepted,
-        ActionOutcome::Duplicate => StoredActionOutcome::Duplicate,
-        ActionOutcome::Rejected { reason } => StoredActionOutcome::Rejected {
-            reason: reason.clone(),
-        },
     }
 }
 

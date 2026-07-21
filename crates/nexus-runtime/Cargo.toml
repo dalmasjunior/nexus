@@ -12,6 +12,7 @@ nexus-core.workspace = true
 nexus-domain.workspace = true
 nexus-events.workspace = true
 nexus-persistence.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
