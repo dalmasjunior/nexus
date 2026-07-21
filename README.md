@@ -57,7 +57,8 @@ docs/                      constitutional documentation
 
 ## Requirements
 
-- Rust 1.85+
+- Rust **1.85.1** via [`rust-toolchain.toml`](rust-toolchain.toml) (rustup installs it automatically)
+- MSRV declared as `rust-version = "1.85"`
 - `cargo`, `rustfmt`, `clippy`
 
 ## Run a playable World
@@ -195,12 +196,12 @@ cargo run -p nexus-testing --bin nexus-lwt -- run --count 80
 # lab-report.json: growth metrics + chaos kill/reopen
 ```
 
-Equivalent individual gates:
+Equivalent individual gates (use `--locked` so local and CI share the same `Cargo.lock`):
 
 ```bash
-cargo build --workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
 ./scripts/check-docs.sh
 ```

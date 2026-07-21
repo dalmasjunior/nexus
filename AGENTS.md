@@ -37,10 +37,14 @@ docs/invariants/registry.toml  # Reality Invariant Registry (M18)
 
 ## Como instalar
 
+O arquivo `rust-toolchain.toml` fixa o MSRV do workspace (`1.85.1`). Com rustup, o clone já seleciona essa toolchain (inclui `rustfmt` e `clippy` via components).
+
 ```bash
-rustup toolchain install stable
-rustup component add rustfmt clippy
+rustup show
+# se necessário: rustup toolchain install 1.85.1 --profile minimal -c rustfmt -c clippy
 ```
+
+MSRV declarado em `Cargo.toml`: `rust-version = "1.85"`.
 
 ## Como executar localmente
 
@@ -72,14 +76,14 @@ Variável `NEXUS_BIND` controla o endereço do host (padrão `127.0.0.1:7420`).
 ## Como rodar testes
 
 ```bash
-cargo test --workspace
+cargo test --workspace --locked
 ```
 
 ## Como rodar lint
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings
 ./scripts/check-docs.sh
 ```
 
