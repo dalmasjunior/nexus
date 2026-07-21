@@ -14,6 +14,7 @@ nexus-domain.workspace = true
 nexus-events.workspace = true
 nexus-protocol.workspace = true
 nexus-runtime.workspace = true
+living-world = { path = "../../apps/living-world" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2.workspace = true

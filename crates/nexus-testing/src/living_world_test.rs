@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+use living_world::{AgentController, AgentRoster};
 use nexus_domain::canonical_state_hash;
-use nexus_runtime::{AgentController, Runtime};
+use nexus_runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
 use crate::certification::evaluate_invariant_gates;
@@ -86,10 +87,10 @@ pub fn seed_lab(data_dir: &Path) -> Result<(), String> {
         .ensure_builders_guild_policy()
         .map_err(|error| format!("guild: {error}"))?;
     runtime
-        .ensure_gatherer()
+        .ensure_named_traveler("gatherer")
         .map_err(|error| format!("gatherer: {error}"))?;
     runtime
-        .ensure_builder()
+        .ensure_named_traveler("builder")
         .map_err(|error| format!("builder: {error}"))?;
     runtime
         .ensure_forest_creature()
@@ -118,7 +119,8 @@ pub fn tick_lab(data_dir: &Path, count: u64) -> Result<u64, String> {
         return Err(format!("lab journal missing at {}", path.display()));
     }
     let mut runtime = Runtime::open_sqlite(&path).map_err(|error| format!("open: {error}"))?;
-    let mut agents = AgentController::default();
+    let roster = lab_agent_roster(&runtime);
+    let mut agents = AgentController::with_roster(roster);
     let active = HashSet::new();
     let mut advanced = 0_u64;
     for _ in 0..count {
@@ -357,6 +359,22 @@ fn git_sha() -> Option<String> {
     let sha = String::from_utf8(output.stdout).ok()?;
     let trimmed = sha.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn lab_agent_roster(runtime: &Runtime) -> AgentRoster {
+    let mut roster = AgentRoster::default();
+    let Some(state) = runtime.state() else {
+        return roster;
+    };
+    for entity in state.entities.values() {
+        if entity.name.eq_ignore_ascii_case("gatherer") {
+            roster.gatherers.push(entity.id);
+        }
+        if entity.name.eq_ignore_ascii_case("builder") {
+            roster.builders.push(entity.id);
+        }
+    }
+    roster
 }
 
 #[cfg(test)]

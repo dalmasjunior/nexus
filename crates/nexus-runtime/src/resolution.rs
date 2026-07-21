@@ -246,16 +246,6 @@ impl Runtime {
         self.ensure_named_traveler("trader")
     }
 
-    /// Ensures a Horizon IV gatherer Traveler exists in the village.
-    pub fn ensure_gatherer(&mut self) -> NexusResult<()> {
-        self.ensure_named_traveler("gatherer")
-    }
-
-    /// Ensures a Horizon IV builder Traveler exists in the village.
-    pub fn ensure_builder(&mut self) -> NexusResult<()> {
-        self.ensure_named_traveler("builder")
-    }
-
     /// Ensures a named Traveler Entity exists (created in the village).
     pub fn ensure_named_traveler(&mut self, name: &str) -> NexusResult<()> {
         let Some(state) = self.state.as_ref() else {

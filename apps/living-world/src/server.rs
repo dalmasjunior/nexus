@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use living_world::{AgentController, AgentRoster};
 use nexus_core::{AccountId, EntityId, ObserverId, PlayerId, Revision};
 use nexus_domain::{Action, CatchUpPolicy, EntityKind, Lens};
 use nexus_protocol::{
@@ -19,8 +20,6 @@ use nexus_protocol::{
 use nexus_runtime::{ActionResult, PendingClientAction, Runtime, StoredActionOutcome};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
-
-use nexus_runtime::AgentController;
 
 use crate::creature_controller::CreatureController;
 
@@ -57,14 +56,15 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
         .ensure_forest_creature()
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     runtime
-        .ensure_gatherer()
+        .ensure_named_traveler("gatherer")
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     runtime
-        .ensure_builder()
+        .ensure_named_traveler("builder")
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     log_world_ready(&runtime);
     let agents_enabled = agents_enabled_from_env();
     info!(agents_enabled, "deterministic Agent Controllers");
+    let roster = agent_roster_from_runtime(&runtime);
     let state = Arc::new(Mutex::new(WorldHost {
         runtime,
         active_players: HashSet::new(),
@@ -73,7 +73,7 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
         max_sessions,
         max_frame_bytes,
         creatures: CreatureController::default(),
-        agents: AgentController::default(),
+        agents: AgentController::with_roster(roster),
         agents_enabled,
         external_ai_observer: env_flag("NEXUS_EXTERNAL_AI_OBSERVER", false),
         external_ai_controller: env_flag("NEXUS_EXTERNAL_AI_CONTROLLER", false),
@@ -171,6 +171,22 @@ struct WorldHost {
 
 fn agents_enabled_from_env() -> bool {
     env_flag("NEXUS_AGENTS", true)
+}
+
+fn agent_roster_from_runtime(runtime: &Runtime) -> AgentRoster {
+    let mut roster = AgentRoster::default();
+    let Some(state) = runtime.state() else {
+        return roster;
+    };
+    for entity in state.entities.values() {
+        if entity.name.eq_ignore_ascii_case("gatherer") {
+            roster.gatherers.push(entity.id);
+        }
+        if entity.name.eq_ignore_ascii_case("builder") {
+            roster.builders.push(entity.id);
+        }
+    }
+    roster
 }
 
 fn env_flag(name: &str, default: bool) -> bool {
