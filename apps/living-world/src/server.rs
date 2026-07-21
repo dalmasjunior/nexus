@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use living_world::{AgentController, AgentRoster};
+use living_world::{AgentController, bootstrap_living_world};
 use nexus_core::{AccountId, EntityId, ObserverId, PlayerId, Revision};
 use nexus_domain::{Action, CatchUpPolicy, EntityKind, Lens};
 use nexus_protocol::{
@@ -36,35 +36,11 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     info!(path = %journal_path.display(), "opening durable event journal");
     let catch_up = CatchUpPolicy::from_env();
     info!(?catch_up, "downtime catch-up policy");
-    let mut runtime = Runtime::open_or_bootstrap_sqlite_with_catch_up(
-        &journal_path,
-        "living-world",
-        "traveler",
-        catch_up,
-    )
-    .map_err(|error| std::io::Error::other(error.to_string()))?;
-    runtime
-        .ensure_harvestable_trees(Runtime::forest_tree_target())
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    runtime
-        .ensure_builders_guild_policy()
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    runtime
-        .ensure_village_trader()
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    runtime
-        .ensure_forest_creature()
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    runtime
-        .ensure_named_traveler("gatherer")
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    runtime
-        .ensure_named_traveler("builder")
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    log_world_ready(&runtime);
+    let (runtime, report, roster) =
+        bootstrap_living_world(&journal_path, catch_up).map_err(std::io::Error::other)?;
+    info!(?report, "bootstrap complete");
     let agents_enabled = agents_enabled_from_env();
     info!(agents_enabled, "deterministic Agent Controllers");
-    let roster = agent_roster_from_runtime(&runtime);
     let state = Arc::new(Mutex::new(WorldHost {
         runtime,
         active_players: HashSet::new(),
@@ -171,22 +147,6 @@ struct WorldHost {
 
 fn agents_enabled_from_env() -> bool {
     env_flag("NEXUS_AGENTS", true)
-}
-
-fn agent_roster_from_runtime(runtime: &Runtime) -> AgentRoster {
-    let mut roster = AgentRoster::default();
-    let Some(state) = runtime.state() else {
-        return roster;
-    };
-    for entity in state.entities.values() {
-        if entity.name.eq_ignore_ascii_case("gatherer") {
-            roster.gatherers.push(entity.id);
-        }
-        if entity.name.eq_ignore_ascii_case("builder") {
-            roster.builders.push(entity.id);
-        }
-    }
-    roster
 }
 
 fn env_flag(name: &str, default: bool) -> bool {
@@ -1034,39 +994,6 @@ fn controlled_body_name(host: &Mutex<WorldHost>, player_id: PlayerId) -> String 
     controlled_entity(state, player_id)
         .and_then(|entity_id| state.entities.get(&entity_id))
         .map_or_else(|| "traveler".into(), |entity| entity.name.clone())
-}
-
-fn log_world_ready(runtime: &Runtime) {
-    let Some(state) = runtime.state() else {
-        warn!("world missing after bootstrap");
-        return;
-    };
-    let trees = state
-        .entities
-        .values()
-        .filter(|entity| entity.kind == EntityKind::Tree)
-        .count();
-    let travelers = state
-        .entities
-        .values()
-        .filter(|entity| entity.kind == EntityKind::Traveler)
-        .count();
-    let creatures = state
-        .entities
-        .values()
-        .filter(|entity| entity.kind == EntityKind::Creature)
-        .count();
-    let guild = state.reputation_policies.contains_key("builders_guild");
-    info!(
-        world = %state.metadata.name,
-        revision = state.revision.get(),
-        world_time = state.clock.time.get(),
-        travelers,
-        trees,
-        creatures,
-        builders_guild = guild,
-        "playable World ready (village ↔ forest)"
-    );
 }
 
 fn require_session(writer: &mut TcpStream, session: &SessionContext) -> std::io::Result<bool> {
