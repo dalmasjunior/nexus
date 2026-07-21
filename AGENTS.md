@@ -71,7 +71,9 @@ No boot o host garante pelo menos 2 Trees colhíveis (`FOREST_TREE_TARGET`), Cre
 
 Com `NEXUS_AGENTS=1` (padrão), Controllers determinísticos no host propõem Actions para `gatherer`/`builder` (`initiated_by: None`). Se um Player humano controla o body, o agent pula essa Entity. AI **nunca** roda dentro do Living World — só Clients externos atrás de flags (default off).
 
-Variável `NEXUS_BIND` controla o endereço do host (padrão `127.0.0.1:7420`).
+Variável `NEXUS_BIND` controla o endereço do host (padrão `127.0.0.1:7420`). Bind fora de loopback exige `NEXUS_ALLOW_INSECURE_REMOTE=1` e emite aviso — não é perímetro de produção.
+
+Limites locais: `NEXUS_MAX_SESSIONS` (padrão 32), `NEXUS_MAX_FRAME_BYTES` (padrão 65536).
 
 ## Como rodar testes
 

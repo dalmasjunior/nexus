@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::env;
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -12,8 +12,9 @@ use std::time::Duration;
 use nexus_core::{AccountId, EntityId, ObserverId, PlayerId, Revision};
 use nexus_domain::{Action, CatchUpPolicy, EntityKind, Lens};
 use nexus_protocol::{
-    ActionOutcome, ClientAction, ClientMessage, PROTOCOL_NAME, PROTOCOL_VERSION, QueryResultBody,
-    ServerMessage, SessionCredential, SessionRole, decode_line, encode_line,
+    ActionOutcome, ClientAction, ClientMessage, DEFAULT_MAX_FRAME_BYTES, PROTOCOL_NAME,
+    PROTOCOL_VERSION, ProtocolError, QueryResultBody, ServerMessage, SessionCredential,
+    SessionRole, decode_line, encode_line, read_limited_line_buf,
 };
 use nexus_runtime::{ActionResult, PendingClientAction, Runtime, StoredActionOutcome};
 use sha2::{Digest, Sha256};
@@ -25,6 +26,13 @@ use crate::creature_controller::CreatureController;
 
 /// Boots or restores a durable playable World and accepts Client connections forever.
 pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
+    validate_bind(bind)?;
+    let max_sessions = usize::try_from(env_u64("NEXUS_MAX_SESSIONS", 32)).unwrap_or(32);
+    let max_frame_bytes = usize::try_from(env_u64(
+        "NEXUS_MAX_FRAME_BYTES",
+        u64::try_from(DEFAULT_MAX_FRAME_BYTES).unwrap_or(65_536),
+    ))
+    .unwrap_or(DEFAULT_MAX_FRAME_BYTES);
     let journal_path = std::path::Path::new(data_dir).join("events.sqlite");
     info!(path = %journal_path.display(), "opening durable event journal");
     let catch_up = CatchUpPolicy::from_env();
@@ -60,6 +68,10 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     let state = Arc::new(Mutex::new(WorldHost {
         runtime,
         active_players: HashSet::new(),
+        open_connections: 0,
+        refused_connections: 0,
+        max_sessions,
+        max_frame_bytes,
         creatures: CreatureController::default(),
         agents: AgentController::default(),
         agents_enabled,
@@ -68,8 +80,9 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     }));
     spawn_world_ticker(Arc::clone(&state));
     let listener = TcpListener::bind(bind)?;
-    info!(%bind, "Living World listening for Clients");
+    info!(%bind, max_sessions, max_frame_bytes, "Living World listening for Clients");
     info!("connect with: cargo run -p nexus-cli");
+    info!("local-only alpha: do not expose this TCP port to the public internet");
 
     let mut next_session_id = 1_u64;
     for connection in listener.incoming() {
@@ -78,10 +91,26 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
                 let session_id = next_session_id;
                 next_session_id += 1;
                 let state = Arc::clone(&state);
+                {
+                    let mut host = state.lock().expect("host lock");
+                    if host.open_connections >= host.max_sessions {
+                        host.refused_connections += 1;
+                        warn!(
+                            refused = host.refused_connections,
+                            max_sessions = host.max_sessions,
+                            "refused connection: session limit"
+                        );
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        continue;
+                    }
+                    host.open_connections += 1;
+                }
                 thread::spawn(move || {
                     if let Err(error) = handle_client(stream, &state, session_id) {
                         warn!(%session_id, %error, "client session ended with error");
                     }
+                    let mut host = state.lock().expect("host lock");
+                    host.open_connections = host.open_connections.saturating_sub(1);
                 });
             }
             Err(error) => warn!(%error, "failed to accept client"),
@@ -90,10 +119,44 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+fn validate_bind(bind: &str) -> std::io::Result<()> {
+    let addr: std::net::SocketAddr = bind
+        .parse()
+        .map_err(|error| std::io::Error::other(format!("invalid NEXUS_BIND: {error}")))?;
+    if addr.ip().is_loopback() {
+        return Ok(());
+    }
+    if env_flag("NEXUS_ALLOW_INSECURE_REMOTE", false) {
+        warn!(
+            %bind,
+            "NEXUS_ALLOW_INSECURE_REMOTE=1: binding non-loopback without TLS — local tests only, never production"
+        );
+        return Ok(());
+    }
+    Err(std::io::Error::other(format!(
+        "refusing non-loopback bind {bind}; use 127.0.0.1 or set NEXUS_ALLOW_INSECURE_REMOTE=1 for local tests only"
+    )))
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
 struct WorldHost {
     runtime: Runtime,
     /// Players with an open Session on this process (not durable).
     active_players: HashSet<PlayerId>,
+    /// Open TCP connections currently handled.
+    open_connections: usize,
+    /// Connections refused due to `max_sessions`.
+    refused_connections: u64,
+    /// Maximum concurrent TCP sessions.
+    max_sessions: usize,
+    /// Maximum JSON frame size in bytes.
+    max_frame_bytes: usize,
     /// Ephemeral Creature Controllers (not durable).
     creatures: CreatureController,
     /// Ephemeral deterministic Agent Controllers (Horizon IV).
@@ -184,9 +247,11 @@ fn handle_client(
         .peer_addr()
         .map_or_else(|_| "unknown".into(), |addr| addr.to_string());
     info!(%session_id, %peer, "client connected");
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
 
     let mut writer = stream.try_clone()?;
-    let reader = BufReader::new(stream);
+    let mut reader = BufReader::new(stream);
+    let max_frame_bytes = host.lock().expect("host lock").max_frame_bytes;
     let mut session = SessionContext {
         open: false,
         role: None,
@@ -196,8 +261,30 @@ fn handle_client(
         client_name: String::new(),
     };
 
-    for line in reader.lines() {
-        let line = line?;
+    loop {
+        let line = match read_limited_line_buf(&mut reader, max_frame_bytes) {
+            Ok(Some(line)) => line,
+            Ok(None) | Err(ProtocolError::Io | ProtocolError::InvalidPayload) => break,
+            Err(ProtocolError::FrameTooLarge) => {
+                warn!(%session_id, max_frame_bytes, "closing client: frame too large");
+                let _ = send(
+                    &mut writer,
+                    &ServerMessage::Error {
+                        message: "frame exceeds maximum size".into(),
+                    },
+                );
+                break;
+            }
+            Err(ProtocolError::InvalidUtf8) => {
+                let _ = send(
+                    &mut writer,
+                    &ServerMessage::Error {
+                        message: "invalid protocol payload".into(),
+                    },
+                );
+                continue;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -262,6 +349,15 @@ fn dispatch(
         } => {
             if let Some(message) = reject_role_gate(host, role) {
                 send(writer, &ServerMessage::Error { message })?;
+                return Ok(true);
+            }
+            if client_name.len() > 64 || client_name.trim().is_empty() {
+                send(
+                    writer,
+                    &ServerMessage::Error {
+                        message: "invalid client_name".into(),
+                    },
+                )?;
                 return Ok(true);
             }
             let opened = match open_session_by_role(host, &client_name, role, credential) {
