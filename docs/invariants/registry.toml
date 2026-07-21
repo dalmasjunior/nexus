@@ -49,7 +49,7 @@ scope = "foundational"
 rationale = "History is append-only; mutation of committed facts breaks Reality."
 owner = "persistence"
 twelve_law = "Events are history"
-docs = ["docs/012_EVENT_MODEL.md", "docs/014_PERSISTENCE.md"]
+docs = ["docs/012_EVENTS.md", "docs/014_PERSISTENCE.md"]
 enforcement = ["SqliteEventJournal append-only", "duplicate EventId rejection"]
 tests = [
   "nexus-persistence::tests::duplicate_event_id_is_rejected",
@@ -68,7 +68,7 @@ scope = "foundational"
 rationale = "Optimistic concurrency and ordered replay depend on monotonic Stream revisions."
 owner = "persistence"
 twelve_law = "Events are history"
-docs = ["docs/012_EVENT_MODEL.md", "docs/014_PERSISTENCE.md"]
+docs = ["docs/012_EVENTS.md", "docs/014_PERSISTENCE.md"]
 enforcement = ["EventJournal stale revision rejection", "commit position sequencing"]
 tests = [
   "nexus-persistence::tests::stale_revision_is_rejected",
@@ -164,7 +164,7 @@ scope = "foundational"
 rationale = "Wire protocol exposes Actions and Lens only; EventJournal stays host-side."
 owner = "host"
 twelve_law = "Authority is absolute"
-docs = ["docs/013_NETWORK_PROTOCOL.md", "docs/016_CLIENT_AND_OBSERVER_MODEL.md"]
+docs = ["docs/013_NETWORK_PROTOCOL.md", "docs/016_CLIENTS.md"]
 enforcement = ["living-world TCP protocol surface", "nexus-cli has no Runtime dependency"]
 tests = [
   "living-world::tests::client_connects_to_world::client_can_look_move_reconnect_and_resolve_action",

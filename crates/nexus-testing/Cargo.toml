@@ -26,6 +26,10 @@ name = "nexus-cert-report"
 path = "src/bin/cert_report.rs"
 
 [[bin]]
+name = "nexus-docs-check"
+path = "src/bin/nexus_docs_check.rs"
+
+[[bin]]
 name = "nexus-lwt"
 path = "src/bin/nexus_lwt.rs"
 
