@@ -1,0 +1,67 @@
+name: Bug report
+description: Reproducible defect in host, Client, protocol, or docs tooling
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      placeholder: git rev-parse HEAD
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS / rustc
+      placeholder: "Linux … / rustc 1.85.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Run mode
+      options: [native, docker]
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal steps
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs
+      description: No tokens, credentials, or secrets.
+  - type: dropdown
+    id: data
+    attributes:
+      label: Data directory
+      options: [fresh data dir, reopened existing journal]
+  - type: checkboxes
+    id: persistence
+    attributes:
+      label: Persistence involved?
+      options:
+        - label: Involves Events / replay / snapshot
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Confirmation
+      options:
+        - label: I did not include resume tokens or credential files
+          required: true

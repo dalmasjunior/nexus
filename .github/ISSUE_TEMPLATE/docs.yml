@@ -1,0 +1,17 @@
+name: Documentation
+description: Docs fix or clarification
+title: "docs: "
+labels: ["documentation"]
+body:
+  - type: input
+    id: path
+    attributes:
+      label: Document path
+    validations:
+      required: true
+  - type: textarea
+    id: issue
+    attributes:
+      label: What is wrong or missing?
+    validations:
+      required: true

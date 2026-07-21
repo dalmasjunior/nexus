@@ -1,0 +1,25 @@
+name: Feature request
+description: Proposal for a bounded enhancement
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+    validations:
+      required: true
+  - type: dropdown
+    id: adr
+    attributes:
+      label: Needs ADR?
+      options: [no, maybe, yes]
+  - type: markdown
+    attributes:
+      value: Large design changes should start as a Discussion/RFC.
