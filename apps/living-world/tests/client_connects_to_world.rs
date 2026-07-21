@@ -82,7 +82,17 @@ struct Wire {
 
 impl Wire {
     fn connect(address: &str) -> Self {
-        let stream = std::net::TcpStream::connect(address).expect("connect");
+        let start = Instant::now();
+        let stream = loop {
+            match std::net::TcpStream::connect(address) {
+                Ok(stream) => break stream,
+                Err(error) if start.elapsed() < Duration::from_secs(5) => {
+                    thread::sleep(Duration::from_millis(50));
+                    let _ = error;
+                }
+                Err(error) => panic!("connect: {error}"),
+            }
+        };
         let writer = stream.try_clone().expect("clone");
         Self {
             reader: BufReader::new(stream),

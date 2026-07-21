@@ -45,6 +45,7 @@ pub struct ClientSession {
     last_projection: Option<String>,
     credential_path: PathBuf,
     host: String,
+    resumed: bool,
 }
 
 impl ClientSession {
@@ -65,6 +66,7 @@ impl ClientSession {
             last_projection: None,
             credential_path,
             host: address.to_owned(),
+            resumed: false,
         })
     }
 
@@ -72,6 +74,7 @@ impl ClientSession {
     pub fn handshake(&mut self, client_name: &str) -> std::io::Result<()> {
         let credential = match load_credential(&self.credential_path)? {
             Some(stored) if stored.host == self.host && stored.role == "player" => {
+                self.resumed = true;
                 SessionCredential::Resume {
                     subject_id: stored.subject_id,
                     observer_id: Some(stored.observer_id),
@@ -84,7 +87,10 @@ impl ClientSession {
                     self.credential_path.display()
                 )));
             }
-            None => SessionCredential::New,
+            None => {
+                self.resumed = false;
+                SessionCredential::New
+            }
         };
         self.handshake_with(client_name, SessionRole::Player, credential)
     }
@@ -178,6 +184,12 @@ impl ClientSession {
             self.observer_id,
             self.credential_path.display()
         )
+    }
+
+    /// Whether this Session resumed from a local credential file.
+    #[must_use]
+    pub const fn resumed(&self) -> bool {
+        self.resumed
     }
 
     /// Returns the latest projection text.

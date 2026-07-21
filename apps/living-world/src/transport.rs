@@ -33,6 +33,37 @@ pub fn serve(bind: &str, data_dir: &str) -> std::io::Result<()> {
     let (runtime, report, roster) =
         bootstrap_living_world(&journal_path, catch_up).map_err(std::io::Error::other)?;
     info!(?report, "bootstrap complete");
+    let data_dir_abs = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.into());
+    let (world_name, world_id, topology) = runtime.state().map_or_else(
+        || ("unknown".into(), 0_u64, "unknown".into()),
+        |state| {
+            let topology = state
+                .boundaries
+                .values()
+                .map(|boundary| boundary.name.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            (
+                state.metadata.name.clone(),
+                state.metadata.id.get(),
+                if topology.is_empty() {
+                    "none".into()
+                } else {
+                    topology
+                },
+            )
+        },
+    );
+    info!(
+        world_name = %world_name,
+        world_id,
+        topology = %topology,
+        data_dir = %data_dir_abs.display(),
+        %bind,
+        protocol_version = nexus_protocol::PROTOCOL_VERSION,
+        agents_enabled = config.agents_enabled,
+        "Living World startup summary"
+    );
     info!(
         agents_enabled = config.agents_enabled,
         "deterministic Agent Controllers"
