@@ -241,8 +241,7 @@ fn collect_lab_metrics(path: &Path) -> Result<LabMetrics, String> {
 }
 
 fn assert_recovery_hash(path: &Path, expected: &str) -> Result<(), String> {
-    let runtime =
-        Runtime::open_sqlite(path).map_err(|error| format!("recovery open: {error}"))?;
+    let runtime = Runtime::open_sqlite(path).map_err(|error| format!("recovery open: {error}"))?;
     let state = runtime
         .state()
         .ok_or_else(|| "missing state on recovery".to_owned())?;
