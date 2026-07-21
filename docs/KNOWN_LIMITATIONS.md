@@ -12,6 +12,7 @@ Honest bounds for `v0.1.0-alpha.1`.
 ## Protocol
 
 - `nexus-wire` **v4** is an alpha protocol. Compatibility is best-effort within the tag, not a 1.0 guarantee.
+- See [`COMPATIBILITY.md`](../COMPATIBILITY.md).
 
 ## World content
 

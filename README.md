@@ -114,7 +114,7 @@ Invariants: [`docs/invariants/registry.toml`](docs/invariants/registry.toml). Wa
 
 ## Contributing
 
-Start with [`CONTRIBUTING.md`](CONTRIBUTING.md) (when present) and [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md). Agent-oriented workspace notes: [`AGENTS.md`](AGENTS.md).
+Start with [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md). Agent-oriented workspace notes: [`AGENTS.md`](AGENTS.md).
 
 ## Documentation map
 
@@ -132,7 +132,7 @@ Start with [`CONTRIBUTING.md`](CONTRIBUTING.md) (when present) and [`docs/DEVELO
 
 - Default bind is loopback. Remote bind without TLS is **not** production security.
 - Session resume tokens are stored hashed server-side and in a local Client credential file — treat them like passwords for a toy LAN, not as account security.
-- Report vulnerabilities per [`SECURITY.md`](SECURITY.md) when present.
+- Report vulnerabilities per [`SECURITY.md`](SECURITY.md).
 
 ## License
 
