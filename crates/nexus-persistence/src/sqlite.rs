@@ -127,6 +127,17 @@ impl SqliteEventJournal {
                 outcome_json TEXT NOT NULL,
                 PRIMARY KEY (observer_id, client_action_id)
             );
+            CREATE TABLE IF NOT EXISTS session_credentials (
+                credential_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                role TEXT NOT NULL,
+                subject_id INTEGER NOT NULL,
+                observer_id INTEGER,
+                token_hash BLOB NOT NULL UNIQUE,
+                created_at_ms INTEGER NOT NULL,
+                revoked_at_ms INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_session_credentials_subject
+                ON session_credentials (role, subject_id, revoked_at_ms);
             ",
         )
         .map_err(|error| NexusError::Persistence(format!("migrate sqlite: {error}")))?;
@@ -343,6 +354,99 @@ impl SqliteEventJournal {
         let outcome = serde_json::from_str(&outcome_json)
             .map_err(|error| NexusError::Persistence(format!("decode outcome: {error}")))?;
         Ok(Some(outcome))
+    }
+
+    /// Stores a session credential hash (never the raw token).
+    pub fn create_credential(
+        &mut self,
+        role: &str,
+        subject_id: u64,
+        observer_id: Option<u64>,
+        token_hash: &[u8],
+    ) -> NexusResult<u64> {
+        if token_hash.len() != 32 {
+            return Err(NexusError::InvalidRequest("token hash must be 32 bytes"));
+        }
+        // Revoke any prior active credential for the same subject/role.
+        self.conn
+            .execute(
+                "
+                UPDATE session_credentials
+                SET revoked_at_ms = ?1
+                WHERE role = ?2 AND subject_id = ?3 AND revoked_at_ms IS NULL
+                ",
+                params![now_ms(), role, subject_id],
+            )
+            .map_err(|error| {
+                NexusError::Persistence(format!("revoke prior credential: {error}"))
+            })?;
+        self.conn
+            .execute(
+                "
+                INSERT INTO session_credentials (
+                    role, subject_id, observer_id, token_hash, created_at_ms, revoked_at_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, NULL)
+                ",
+                params![role, subject_id, observer_id, token_hash, now_ms()],
+            )
+            .map_err(|error| NexusError::Persistence(format!("create credential: {error}")))?;
+        Ok(u64::try_from(self.conn.last_insert_rowid()).unwrap_or(0))
+    }
+
+    /// Verifies a credential hash for an active (non-revoked) row.
+    ///
+    /// Compares digests in constant time. Returns false for any mismatch,
+    /// unknown subject, or revoked credential (no existence oracle to callers).
+    /// When `observer_id` is `Some`, the stored observer must match.
+    pub fn verify_credential(
+        &self,
+        role: &str,
+        subject_id: u64,
+        observer_id: Option<u64>,
+        token_hash: &[u8],
+    ) -> NexusResult<bool> {
+        if token_hash.len() != 32 {
+            return Ok(false);
+        }
+        let row: Option<(Vec<u8>, Option<u64>)> = self
+            .conn
+            .query_row(
+                "
+                SELECT token_hash, observer_id
+                FROM session_credentials
+                WHERE role = ?1 AND subject_id = ?2 AND revoked_at_ms IS NULL
+                ORDER BY credential_id DESC
+                LIMIT 1
+                ",
+                params![role, subject_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| NexusError::Persistence(format!("verify credential: {error}")))?;
+        let Some((stored_hash, stored_observer)) = row else {
+            return Ok(false);
+        };
+        if let Some(expected_observer) = observer_id {
+            if stored_observer != Some(expected_observer) {
+                return Ok(false);
+            }
+        }
+        Ok(constant_time_eq(&stored_hash, token_hash))
+    }
+
+    /// Revokes all active credentials for a subject/role.
+    pub fn revoke_credential(&mut self, role: &str, subject_id: u64) -> NexusResult<()> {
+        self.conn
+            .execute(
+                "
+                UPDATE session_credentials
+                SET revoked_at_ms = ?1
+                WHERE role = ?2 AND subject_id = ?3 AND revoked_at_ms IS NULL
+                ",
+                params![now_ms(), role, subject_id],
+            )
+            .map_err(|error| NexusError::Persistence(format!("revoke credential: {error}")))?;
+        Ok(())
     }
 
     fn schedules_by_status(
@@ -1240,4 +1344,15 @@ fn now_ms() -> u64 {
         .map_or(0, |duration| {
             u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
 }

@@ -11,7 +11,7 @@ mod messages;
 pub use codec::{ProtocolError, decode_line, encode_line};
 pub use messages::{
     ActionOutcome, ClientAction, ClientMessage, PROTOCOL_NAME, PROTOCOL_VERSION, QueryResultBody,
-    ServerMessage,
+    ServerMessage, SessionCredential, SessionRole,
 };
 
 /// Default local bind address for the first World server.
@@ -43,6 +43,20 @@ mod tests {
         let encoded = encode_line(&submit).expect("encode submit");
         assert!(encoded.contains("action_submit"));
         assert_eq!(CRATE_NAME, "nexus-protocol");
-        assert_eq!(PROTOCOL_VERSION, 3);
+        assert_eq!(PROTOCOL_VERSION, 4);
+
+        let open = ClientMessage::SessionOpen {
+            client_name: "cli".into(),
+            role: SessionRole::Player,
+            credential: SessionCredential::Resume {
+                subject_id: 1,
+                observer_id: Some(2),
+                token: "secret".into(),
+            },
+        };
+        let open_line = encode_line(&open).expect("encode open");
+        let open_decoded: ClientMessage = decode_line(&open_line).expect("decode open");
+        assert_eq!(open_decoded, open);
+        assert!(format!("{open:?}").contains("<redacted>"));
     }
 }

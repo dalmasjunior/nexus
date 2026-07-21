@@ -53,6 +53,10 @@ fn handle_command(session: &mut ClientSession, command: &str) -> CommandOutcome 
             print_help();
             CommandOutcome::Continue
         }
+        "whoami" => {
+            println!("{}", session.whoami());
+            CommandOutcome::Continue
+        }
         "look" | "status" | "l" => {
             match session.look() {
                 Ok(text) => println!("{text}"),
@@ -346,6 +350,7 @@ fn print_help() {
     println!("  strike <id>     attack a Creature once (same Boundary)");
     println!("  fight <id>      paced strikes (~1 tick apart) until gone or rejected");
     println!("  resolve <id>    resolve a previously submitted Action outcome");
+    println!("  whoami          show player/observer ids (never the resume token)");
     println!("  help            show this help");
     println!("  quit            disconnect the Client");
 }

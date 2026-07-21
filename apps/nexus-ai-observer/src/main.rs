@@ -47,8 +47,8 @@ fn main() {
         &mut writer,
         &ClientMessage::SessionOpen {
             client_name: client_name.clone(),
-            observer_id: None,
-            player_id: None,
+            role: nexus_protocol::SessionRole::Observer,
+            credential: nexus_protocol::SessionCredential::New,
         },
     );
     match recv(&mut reader) {
@@ -56,9 +56,14 @@ fn main() {
             observer_id,
             player_id,
             ..
-        } => info!(observer_id, player_id, "session opened"),
+        } => {
+            info!(observer_id, ?player_id, "session opened");
+            if player_id.is_some() {
+                warn!("observer session unexpectedly received a player_id");
+            }
+        }
         ServerMessage::Error { message } => {
-            warn!(%message, "host rejected AI observer session (is NEXUS_EXTERNAL_AI_OBSERVER=1?)");
+            warn!(%message, "host rejected AI observer session");
             return;
         }
         other => panic!("unexpected session response: {other:?}"),

@@ -517,6 +517,36 @@ impl Runtime {
         journal.observer_action_outcome(observer_id, client_action_id)
     }
 
+    /// Creates a durable session credential hash (ADR-0003).
+    pub fn create_session_credential(
+        &mut self,
+        role: &str,
+        subject_id: u64,
+        observer_id: Option<u64>,
+        token_hash: &[u8],
+    ) -> NexusResult<u64> {
+        let Some(journal) = self.journal.as_mut() else {
+            return Err(NexusError::Persistence(
+                "session credential requires durable journal".into(),
+            ));
+        };
+        journal.create_credential(role, subject_id, observer_id, token_hash)
+    }
+
+    /// Verifies a durable session credential hash (ADR-0003).
+    pub fn verify_session_credential(
+        &self,
+        role: &str,
+        subject_id: u64,
+        observer_id: Option<u64>,
+        token_hash: &[u8],
+    ) -> NexusResult<bool> {
+        let Some(journal) = &self.journal else {
+            return Ok(false);
+        };
+        journal.verify_credential(role, subject_id, observer_id, token_hash)
+    }
+
     /// Persists a World-scoped Snapshot at the current Event position.
     ///
     /// Snapshots accelerate reconstruction and are never treated as Events.

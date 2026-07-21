@@ -71,8 +71,8 @@ fn open_session(address: &str, client_name: &str) -> Result<Session, String> {
         &mut writer,
         &ClientMessage::SessionOpen {
             client_name: client_name.into(),
-            observer_id: None,
-            player_id: None,
+            role: nexus_protocol::SessionRole::Controller,
+            credential: nexus_protocol::SessionCredential::New,
         },
     );
     match recv(&mut reader) {
@@ -80,7 +80,7 @@ fn open_session(address: &str, client_name: &str) -> Result<Session, String> {
             observer_id,
             player_id,
             ..
-        } => info!(observer_id, player_id, "session opened"),
+        } => info!(observer_id, ?player_id, "session opened"),
         ServerMessage::Error { message } => {
             return Err(format!("{message} (is NEXUS_EXTERNAL_AI_CONTROLLER=1?)"));
         }

@@ -13,9 +13,10 @@ use nexus_core::{AccountId, EntityId, ObserverId, PlayerId, Revision};
 use nexus_domain::{Action, CatchUpPolicy, EntityKind, Lens};
 use nexus_protocol::{
     ActionOutcome, ClientAction, ClientMessage, PROTOCOL_NAME, PROTOCOL_VERSION, QueryResultBody,
-    ServerMessage, decode_line, encode_line,
+    ServerMessage, SessionCredential, SessionRole, decode_line, encode_line,
 };
 use nexus_runtime::{ActionResult, Runtime, StoredActionOutcome};
+use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
 use nexus_runtime::AgentController;
@@ -118,6 +119,7 @@ fn env_flag(name: &str, default: bool) -> bool {
 
 struct SessionContext {
     open: bool,
+    role: Option<SessionRole>,
     observer_id: Option<ObserverId>,
     player_id: Option<PlayerId>,
     subscription_cursor: Option<u64>,
@@ -187,6 +189,7 @@ fn handle_client(
     let reader = BufReader::new(stream);
     let mut session = SessionContext {
         open: false,
+        role: None,
         observer_id: None,
         player_id: None,
         subscription_cursor: None,
@@ -238,7 +241,7 @@ fn dispatch(
                     writer,
                     &ServerMessage::Error {
                         message: format!(
-                            "unsupported protocol version {protocol_version}; runtime speaks {PROTOCOL_VERSION}"
+                            "unsupported protocol version {protocol_version}; upgrade Client to nexus-wire v{PROTOCOL_VERSION}"
                         ),
                     },
                 )?;
@@ -254,42 +257,48 @@ fn dispatch(
         }
         ClientMessage::SessionOpen {
             client_name,
-            observer_id,
-            player_id,
+            role,
+            credential,
         } => {
-            if let Some(message) = reject_external_ai_session(host, &client_name) {
+            if let Some(message) = reject_role_gate(host, role) {
                 send(writer, &ServerMessage::Error { message })?;
                 return Ok(true);
             }
-            // Grant control first so a new Observer Lens can embody the controlled Entity.
-            let player = open_player(host, &client_name, player_id)?;
-            {
-                let mut host = host.lock().expect("host lock");
-                host.active_players.insert(player);
-            }
-            let body_name = controlled_body_name(host, player);
-            let observer = open_observer(host, &client_name, observer_id, &body_name)?;
+            let opened = match open_session_by_role(host, &client_name, role, credential) {
+                Ok(opened) => opened,
+                Err(error) => {
+                    send(
+                        writer,
+                        &ServerMessage::Error {
+                            message: error.to_string(),
+                        },
+                    )?;
+                    return Ok(true);
+                }
+            };
             session.open = true;
-            session.observer_id = Some(observer);
-            session.player_id = Some(player);
+            session.role = Some(role);
+            session.observer_id = Some(opened.observer_id);
+            session.player_id = opened.player_id;
             session.client_name.clone_from(&client_name);
             info!(
                 %session_id,
                 %client_name,
-                observer_id = observer.get(),
-                player_id = player.get(),
-                body = %body_name,
+                ?role,
+                observer_id = opened.observer_id.get(),
+                player_id = opened.player_id.map(PlayerId::get),
                 "session opened"
             );
             send(
                 writer,
                 &ServerMessage::SessionOpened {
                     session_id,
-                    observer_id: observer.get(),
-                    player_id: player.get(),
+                    observer_id: opened.observer_id.get(),
+                    player_id: opened.player_id.map(PlayerId::get),
+                    resume_token: opened.resume_token,
                 },
             )?;
-            send_projection_snapshot(writer, host, observer)?;
+            send_projection_snapshot(writer, host, opened.observer_id)?;
             session.subscription_cursor = current_revision(host);
         }
         ClientMessage::QueryExecute {
@@ -345,7 +354,19 @@ fn dispatch(
             if !require_session(writer, session)? {
                 return Ok(false);
             }
-            if let Some(reason) = reject_external_ai_action(&session.client_name, &action) {
+            if matches!(session.role, Some(SessionRole::Observer)) {
+                send(
+                    writer,
+                    &ServerMessage::ActionResult {
+                        action_id,
+                        outcome: ActionOutcome::Rejected {
+                            reason: "observer sessions may not submit Actions".into(),
+                        },
+                    },
+                )?;
+                return Ok(false);
+            }
+            if let Some(reason) = reject_controller_action(session.role, &action) {
                 send(
                     writer,
                     &ServerMessage::ActionResult {
@@ -356,7 +377,18 @@ fn dispatch(
                 return Ok(false);
             }
             let observer = session.observer_id.expect("open session has observer");
-            let player = session.player_id.expect("open session has player");
+            let Some(player) = session.player_id else {
+                send(
+                    writer,
+                    &ServerMessage::ActionResult {
+                        action_id,
+                        outcome: ActionOutcome::Rejected {
+                            reason: "session has no player".into(),
+                        },
+                    },
+                )?;
+                return Ok(false);
+            };
             let outcome = match action {
                 ClientAction::Move {
                     to_boundary,
@@ -468,83 +500,213 @@ fn dispatch(
     Ok(false)
 }
 
-fn reject_external_ai_session(host: &Mutex<WorldHost>, client_name: &str) -> Option<String> {
+fn reject_role_gate(host: &Mutex<WorldHost>, role: SessionRole) -> Option<String> {
     let host = host.lock().expect("host lock");
-    if client_name.starts_with("ai-observer:") && !host.external_ai_observer {
-        return Some("external AI observer disabled (set NEXUS_EXTERNAL_AI_OBSERVER=1)".into());
+    match role {
+        SessionRole::Observer if !host.external_ai_observer => {
+            // Pure observers are always allowed for local demos; the env flag only
+            // gates the dedicated AI observer stub naming is no longer auth.
+            // Keep flag meaning: when explicitly using Controller/AI features.
+            // Observer role itself is open.
+            None
+        }
+        SessionRole::Controller if !host.external_ai_controller => {
+            Some("external controller disabled (set NEXUS_EXTERNAL_AI_CONTROLLER=1)".into())
+        }
+        _ => None,
     }
-    if client_name.starts_with("ai-controller:") && !host.external_ai_controller {
-        return Some("external AI controller disabled (set NEXUS_EXTERNAL_AI_CONTROLLER=1)".into());
-    }
-    None
 }
 
-fn reject_external_ai_action(client_name: &str, action: &ClientAction) -> Option<String> {
-    if client_name.starts_with("ai-observer:") {
-        return Some("ai-observer Clients may not submit Actions".into());
+fn reject_controller_action(role: Option<SessionRole>, action: &ClientAction) -> Option<String> {
+    if role != Some(SessionRole::Controller) {
+        return None;
     }
-    if client_name.starts_with("ai-controller:") && !external_ai_controller_allowed(action) {
-        return Some("ai-controller Action not in allowlist".into());
+    if external_ai_controller_allowed(action) {
+        None
+    } else {
+        Some("controller Action not in allowlist".into())
     }
-    None
 }
 
-fn external_ai_controller_allowed(action: &ClientAction) -> bool {
-    matches!(
-        action,
-        ClientAction::Move { .. }
-            | ClientAction::HarvestTree { .. }
-            | ClientAction::LearnShelterRecipe
-            | ClientAction::StartBuildShelter
-            | ClientAction::CreateBarterOffer
-            | ClientAction::AcceptOffer { .. }
-            | ClientAction::TeachShelterRecipe { .. }
-            | ClientAction::ObserveShelterBuild
-    )
+struct OpenedSession {
+    observer_id: ObserverId,
+    player_id: Option<PlayerId>,
+    resume_token: Option<String>,
 }
 
-fn open_observer(
+fn open_session_by_role(
     host: &Mutex<WorldHost>,
     client_name: &str,
-    resume: Option<u64>,
-    body_name: &str,
-) -> std::io::Result<ObserverId> {
-    let mut host = host.lock().expect("host lock");
-    if let Some(raw) = resume {
-        let observer_id = ObserverId::new(raw);
-        if host
-            .runtime
-            .get_observer(observer_id)
-            .map_err(|error| std::io::Error::other(error.to_string()))?
-            .is_some()
-        {
-            return Ok(observer_id);
-        }
-        return Err(std::io::Error::other("unknown observer_id"));
+    role: SessionRole,
+    credential: SessionCredential,
+) -> std::io::Result<OpenedSession> {
+    match role {
+        SessionRole::Player => open_player_session(host, client_name, credential),
+        SessionRole::Observer => open_observer_session(host, client_name, credential),
+        SessionRole::Controller => open_controller_session(host, client_name, credential),
     }
-    host.runtime
-        .create_observer(client_name, &Lens::embodied(body_name))
-        .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
-fn open_player(
+fn open_player_session(
     host: &Mutex<WorldHost>,
     client_name: &str,
-    resume: Option<u64>,
-) -> std::io::Result<PlayerId> {
-    let mut host = host.lock().expect("host lock");
-    if let Some(raw) = resume {
-        let player_id = PlayerId::new(raw);
-        let Some(state) = host.runtime.state() else {
-            return Err(std::io::Error::other("world missing"));
-        };
-        if state.players.contains_key(&player_id) {
-            ensure_playable_control(&mut host, player_id)?;
-            return Ok(player_id);
+    credential: SessionCredential,
+) -> std::io::Result<OpenedSession> {
+    match credential {
+        SessionCredential::New => {
+            let player = create_player(host, client_name)?;
+            {
+                let mut host = host.lock().expect("host lock");
+                if host.active_players.contains(&player) {
+                    return Err(std::io::Error::other("session_already_active"));
+                }
+                host.active_players.insert(player);
+            }
+            let body_name = controlled_body_name(host, player);
+            let observer = create_observer(host, client_name, &body_name)?;
+            let token =
+                mint_and_store_credential(host, "player", player.get(), Some(observer.get()))?;
+            Ok(OpenedSession {
+                observer_id: observer,
+                player_id: Some(player),
+                resume_token: Some(token),
+            })
         }
-        return Err(std::io::Error::other("unknown player_id"));
+        SessionCredential::Resume {
+            subject_id,
+            observer_id,
+            token,
+        } => {
+            if !verify_credential(host, "player", subject_id, observer_id, &token)? {
+                return Err(std::io::Error::other("credential_invalid"));
+            }
+            let player = PlayerId::new(subject_id);
+            {
+                let mut host = host.lock().expect("host lock");
+                let Some(state) = host.runtime.state() else {
+                    return Err(std::io::Error::other("credential_invalid"));
+                };
+                if !state.players.contains_key(&player) {
+                    return Err(std::io::Error::other("credential_invalid"));
+                }
+                if host.active_players.contains(&player) {
+                    return Err(std::io::Error::other("session_already_active"));
+                }
+                ensure_playable_control(&mut host, player)?;
+                host.active_players.insert(player);
+            }
+            let observer = resume_or_create_observer(host, client_name, player, observer_id)?;
+            Ok(OpenedSession {
+                observer_id: observer,
+                player_id: Some(player),
+                resume_token: None,
+            })
+        }
     }
+}
 
+fn open_observer_session(
+    host: &Mutex<WorldHost>,
+    client_name: &str,
+    credential: SessionCredential,
+) -> std::io::Result<OpenedSession> {
+    match credential {
+        SessionCredential::New => {
+            // Embodied traveler Lens for overview; no control grant, no Player.
+            let observer = create_observer(host, client_name, "traveler")?;
+            let token = mint_and_store_credential(host, "observer", observer.get(), None)?;
+            Ok(OpenedSession {
+                observer_id: observer,
+                player_id: None,
+                resume_token: Some(token),
+            })
+        }
+        SessionCredential::Resume {
+            subject_id,
+            observer_id,
+            token,
+        } => {
+            let observer_raw = observer_id.unwrap_or(subject_id);
+            if !verify_credential(host, "observer", subject_id, Some(observer_raw), &token)?
+                && !verify_credential(host, "observer", subject_id, None, &token)?
+            {
+                return Err(std::io::Error::other("credential_invalid"));
+            }
+            let observer_id = ObserverId::new(subject_id);
+            let host = host.lock().expect("host lock");
+            if host
+                .runtime
+                .get_observer(observer_id)
+                .map_err(|error| std::io::Error::other(error.to_string()))?
+                .is_none()
+            {
+                return Err(std::io::Error::other("credential_invalid"));
+            }
+            Ok(OpenedSession {
+                observer_id,
+                player_id: None,
+                resume_token: None,
+            })
+        }
+    }
+}
+
+fn open_controller_session(
+    host: &Mutex<WorldHost>,
+    client_name: &str,
+    credential: SessionCredential,
+) -> std::io::Result<OpenedSession> {
+    match credential {
+        SessionCredential::New => {
+            let player = create_player(host, client_name)?;
+            {
+                let host = host.lock().expect("host lock");
+                if host.active_players.contains(&player) {
+                    return Err(std::io::Error::other("session_already_active"));
+                }
+                // Controllers do not occupy active_players (ADR-0003 table).
+            }
+            let body_name = controlled_body_name(host, player);
+            let observer = create_observer(host, client_name, &body_name)?;
+            let token =
+                mint_and_store_credential(host, "controller", player.get(), Some(observer.get()))?;
+            Ok(OpenedSession {
+                observer_id: observer,
+                player_id: Some(player),
+                resume_token: Some(token),
+            })
+        }
+        SessionCredential::Resume {
+            subject_id,
+            observer_id,
+            token,
+        } => {
+            if !verify_credential(host, "controller", subject_id, observer_id, &token)? {
+                return Err(std::io::Error::other("credential_invalid"));
+            }
+            let player = PlayerId::new(subject_id);
+            {
+                let mut host = host.lock().expect("host lock");
+                let Some(state) = host.runtime.state() else {
+                    return Err(std::io::Error::other("credential_invalid"));
+                };
+                if !state.players.contains_key(&player) {
+                    return Err(std::io::Error::other("credential_invalid"));
+                }
+                ensure_playable_control(&mut host, player)?;
+            }
+            let observer = resume_or_create_observer(host, client_name, player, observer_id)?;
+            Ok(OpenedSession {
+                observer_id: observer,
+                player_id: Some(player),
+                resume_token: None,
+            })
+        }
+    }
+}
+
+fn create_player(host: &Mutex<WorldHost>, client_name: &str) -> std::io::Result<PlayerId> {
+    let mut host = host.lock().expect("host lock");
     let known_players: std::collections::BTreeSet<PlayerId> = host
         .runtime
         .state()
@@ -579,6 +741,85 @@ fn open_player(
 
     ensure_playable_control(&mut host, player_id)?;
     Ok(player_id)
+}
+
+fn create_observer(
+    host: &Mutex<WorldHost>,
+    client_name: &str,
+    body_name: &str,
+) -> std::io::Result<ObserverId> {
+    let mut host = host.lock().expect("host lock");
+    host.runtime
+        .create_observer(client_name, &Lens::embodied(body_name))
+        .map_err(|error| std::io::Error::other(error.to_string()))
+}
+
+fn resume_or_create_observer(
+    host: &Mutex<WorldHost>,
+    client_name: &str,
+    player: PlayerId,
+    observer_id: Option<u64>,
+) -> std::io::Result<ObserverId> {
+    if let Some(raw) = observer_id {
+        let observer_id = ObserverId::new(raw);
+        let host = host.lock().expect("host lock");
+        if host
+            .runtime
+            .get_observer(observer_id)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .is_none()
+        {
+            return Err(std::io::Error::other("credential_invalid"));
+        }
+        return Ok(observer_id);
+    }
+    let body_name = controlled_body_name(host, player);
+    create_observer(host, client_name, &body_name)
+}
+
+fn mint_and_store_credential(
+    host: &Mutex<WorldHost>,
+    role: &str,
+    subject_id: u64,
+    observer_id: Option<u64>,
+) -> std::io::Result<String> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| std::io::Error::other(error.to_string()))?;
+    let token = hex::encode(bytes);
+    let hash = Sha256::digest(token.as_bytes());
+    let mut host = host.lock().expect("host lock");
+    host.runtime
+        .create_session_credential(role, subject_id, observer_id, hash.as_slice())
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    Ok(token)
+}
+
+fn verify_credential(
+    host: &Mutex<WorldHost>,
+    role: &str,
+    subject_id: u64,
+    observer_id: Option<u64>,
+    token: &str,
+) -> std::io::Result<bool> {
+    let hash = Sha256::digest(token.as_bytes());
+    let host = host.lock().expect("host lock");
+    host.runtime
+        .verify_session_credential(role, subject_id, observer_id, hash.as_slice())
+        .map_err(|error| std::io::Error::other(error.to_string()))
+}
+
+fn external_ai_controller_allowed(action: &ClientAction) -> bool {
+    matches!(
+        action,
+        ClientAction::Move { .. }
+            | ClientAction::HarvestTree { .. }
+            | ClientAction::LearnShelterRecipe
+            | ClientAction::StartBuildShelter
+            | ClientAction::CreateBarterOffer
+            | ClientAction::AcceptOffer { .. }
+            | ClientAction::TeachShelterRecipe { .. }
+            | ClientAction::ObserveShelterBuild
+    )
 }
 
 /// Ensures a playable Traveler body for a Session Player.
