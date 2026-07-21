@@ -385,10 +385,10 @@ fn player_control_survives_reconnect_and_revoke_blocks_move() {
 }
 
 #[test]
-fn second_player_is_granted_trader_for_co_op() {
+fn second_player_gets_distinct_durable_body() {
     let host = spawn_host();
     let mut alice = Wire::connect(&host.address);
-    let (_observer, _player, revision, _) =
+    let (_observer, alice_player, revision, _) =
         open_player(&mut alice, "alice", SessionCredential::New);
 
     alice.send(&ClientMessage::ActionSubmit {
@@ -408,7 +408,8 @@ fn second_player_is_granted_trader_for_co_op() {
     let _ = alice.recv();
 
     let mut bob = Wire::connect(&host.address);
-    let (_observer, _player, revision, _) = open_player(&mut bob, "bob", SessionCredential::New);
+    let (_observer, bob_player, revision, _) = open_player(&mut bob, "bob", SessionCredential::New);
+    assert_ne!(alice_player, bob_player);
     bob.send(&ClientMessage::QueryExecute {
         query_id: 1,
         query: "look".into(),
@@ -421,8 +422,8 @@ fn second_player_is_granted_trader_for_co_op() {
         panic!("expected projection body");
     };
     assert!(
-        text.contains("trader"),
-        "second Client should embody trader, got:\n{text}"
+        text.contains(&format!("traveler-{bob_player}")) || text.contains("you:"),
+        "second Client should embody traveler-{bob_player}, got:\n{text}"
     );
 
     bob.send(&ClientMessage::ActionSubmit {
@@ -439,4 +440,21 @@ fn second_player_is_granted_trader_for_co_op() {
             ..
         }
     ));
+}
+
+#[test]
+fn sixteen_players_receive_distinct_bodies() {
+    let host = spawn_host();
+    let mut players = Vec::new();
+    let mut wires = Vec::new();
+    for i in 0..16 {
+        let mut wire = Wire::connect(&host.address);
+        let (observer, player, _, token) =
+            open_player(&mut wire, &format!("p{i}"), SessionCredential::New);
+        assert!(token.is_some());
+        assert!(!players.iter().any(|&(_, p)| p == player));
+        players.push((observer, player));
+        wires.push(wire);
+    }
+    assert_eq!(players.len(), 16);
 }

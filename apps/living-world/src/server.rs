@@ -830,14 +830,10 @@ fn external_ai_controller_allowed(action: &ClientAction) -> bool {
     )
 }
 
-/// Ensures a playable Traveler body for a Session Player.
+/// Ensures a durable Traveler body for a Session Player (`traveler-<player_id>`).
 ///
-/// Order: keep existing grant → grant free body (`traveler`, then `trader`) →
-/// reclaim a body held only by a Player without an active Session.
+/// Legacy seed bodies `traveler` / `trader` remain NPCs and are never reclaimed.
 fn ensure_playable_control(host: &mut WorldHost, player_id: PlayerId) -> std::io::Result<()> {
-    let preferred = ["traveler", "trader"];
-    let free_entity;
-    let reclaim;
     {
         let Some(state) = host.runtime.state() else {
             return Ok(());
@@ -845,44 +841,60 @@ fn ensure_playable_control(host: &mut WorldHost, player_id: PlayerId) -> std::io
         if !state.entities_controlled_by(player_id).is_empty() {
             return Ok(());
         }
+    }
 
-        free_entity = preferred.iter().find_map(|name| {
-            state.entities.values().find_map(|entity| {
-                (entity.kind == EntityKind::Traveler
-                    && entity.name.eq_ignore_ascii_case(name)
-                    && !state
-                        .controls
-                        .values()
-                        .any(|grant| grant.entity_id == entity.id))
-                .then_some(entity.id)
-            })
-        });
+    let body_name = format!("traveler-{}", player_id.get());
+    let existing = {
+        let Some(state) = host.runtime.state() else {
+            return Err(std::io::Error::other("world missing"));
+        };
+        state.entities.values().find_map(|entity| {
+            (entity.kind == EntityKind::Traveler && entity.name == body_name).then_some(entity.id)
+        })
+    };
 
-        reclaim = preferred.iter().find_map(|name| {
-            let entity = state.entities.values().find(|entity| {
-                entity.kind == EntityKind::Traveler && entity.name.eq_ignore_ascii_case(name)
-            })?;
-            let holder = state
+    let entity_id = if let Some(entity_id) = existing {
+        let holder = {
+            let state = host.runtime.state().expect("world");
+            state
                 .controls
                 .values()
-                .find(|grant| grant.entity_id == entity.id)
-                .map(|grant| grant.player_id)?;
-            if host.active_players.contains(&holder) {
-                return None;
+                .find(|grant| grant.entity_id == entity_id)
+                .map(|grant| grant.player_id)
+        };
+        if let Some(holder) = holder {
+            if holder != player_id {
+                return Err(std::io::Error::other(
+                    "player body is bound to a different Player",
+                ));
             }
-            Some((holder, entity.id))
-        });
-    }
+            return Ok(());
+        }
+        entity_id
+    } else {
+        let action_id = host.runtime.next_action_id();
+        match host.runtime.submit(Action::CreateEntity {
+            action_id,
+            name: body_name.clone(),
+        }) {
+            Ok(ActionResult::Accepted(_) | ActionResult::Duplicate(_)) => {}
+            Ok(ActionResult::Rejected { reason }) => {
+                return Err(std::io::Error::other(reason));
+            }
+            Err(error) => return Err(std::io::Error::other(error.to_string())),
+        }
+        host.runtime
+            .state()
+            .and_then(|state| {
+                state.entities.values().find_map(|entity| {
+                    (entity.kind == EntityKind::Traveler && entity.name == body_name)
+                        .then_some(entity.id)
+                })
+            })
+            .ok_or_else(|| std::io::Error::other("failed to create player body"))?
+    };
 
-    if let Some(entity_id) = free_entity {
-        return grant_control(host, player_id, entity_id);
-    }
-    if let Some((from_player_id, entity_id)) = reclaim {
-        return reclaim_control(host, from_player_id, player_id, entity_id);
-    }
-
-    warn!(%player_id, "no playable traveler available for control grant");
-    Ok(())
+    grant_control(host, player_id, entity_id)
 }
 
 fn grant_control(
@@ -897,33 +909,6 @@ fn grant_control(
         entity_id,
     }) {
         Ok(ActionResult::Accepted(_) | ActionResult::Duplicate(_)) => Ok(()),
-        Ok(ActionResult::Rejected { reason }) => Err(std::io::Error::other(reason)),
-        Err(error) => Err(std::io::Error::other(error.to_string())),
-    }
-}
-
-fn reclaim_control(
-    host: &mut WorldHost,
-    from_player_id: PlayerId,
-    to_player_id: PlayerId,
-    entity_id: EntityId,
-) -> std::io::Result<()> {
-    let action_id = host.runtime.next_action_id();
-    match host.runtime.submit(Action::TransferEntityControl {
-        action_id,
-        from_player_id,
-        to_player_id,
-        entity_id,
-    }) {
-        Ok(ActionResult::Accepted(_) | ActionResult::Duplicate(_)) => {
-            info!(
-                %from_player_id,
-                %to_player_id,
-                %entity_id,
-                "reclaimed control from inactive player"
-            );
-            Ok(())
-        }
         Ok(ActionResult::Rejected { reason }) => Err(std::io::Error::other(reason)),
         Err(error) => Err(std::io::Error::other(error.to_string())),
     }
