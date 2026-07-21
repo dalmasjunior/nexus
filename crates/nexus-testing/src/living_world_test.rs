@@ -21,6 +21,50 @@ pub const DEFAULT_LWT_DATA_DIR: &str = "data/living-world-test";
 /// Default ticks for a lab `run` (deepen: higher continuous load).
 pub const DEFAULT_TICK_COUNT: u64 = 80;
 
+/// Public-alpha LWT profiles (Milestone 3.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabProfile {
+    /// PR smoke (~50 ticks).
+    Smoke,
+    /// Release/nightly alpha longevity (≥1000 ticks).
+    Alpha,
+    /// Configurable soak (does not block PR by default).
+    Soak,
+}
+
+impl LabProfile {
+    /// Parses `smoke` / `alpha` / `soak`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "smoke" => Some(Self::Smoke),
+            "alpha" => Some(Self::Alpha),
+            "soak" => Some(Self::Soak),
+            _ => None,
+        }
+    }
+
+    /// Default tick count for the profile.
+    #[must_use]
+    pub const fn tick_count(self) -> u64 {
+        match self {
+            Self::Smoke => 50,
+            Self::Alpha => 1_000,
+            Self::Soak => 5_000,
+        }
+    }
+
+    /// Stable profile name for reports.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Smoke => "smoke",
+            Self::Alpha => "alpha",
+            Self::Soak => "soak",
+        }
+    }
+}
+
 /// Extra standing Trees beyond the host forest target.
 pub const LAB_EXTRA_TREES: usize = 4;
 
@@ -31,6 +75,7 @@ pub const LAB_EXTRA_TRAVELERS: &[&str] = &["trader", "laborer-1", "laborer-2"];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LabReport {
     pub lab_id: String,
+    pub profile: String,
     pub data_dir: String,
     pub git_sha: Option<String>,
     pub runtime_version: String,
@@ -320,7 +365,15 @@ fn wait_for_port(address: &str) -> Result<(), String> {
 
 /// Verifies replay, snapshots, recovery, and invariant scan; returns a report.
 pub fn verify_lab(data_dir: &Path, ticks_advanced: u64) -> Result<LabReport, String> {
-    verify_lab_with_timings(data_dir, ticks_advanced, 0, "skipped", "skipped", "none")
+    verify_lab_with_timings(
+        data_dir,
+        ticks_advanced,
+        0,
+        "skipped",
+        "skipped",
+        "none",
+        "adhoc",
+    )
 }
 
 struct LabMetrics {
@@ -408,6 +461,7 @@ fn verify_lab_with_timings(
     controlled_reopen: &str,
     crash_recovery: &str,
     crash_method: &str,
+    profile: &str,
 ) -> Result<LabReport, String> {
     let verify_started = Instant::now();
     let path = journal_path(data_dir);
@@ -448,6 +502,7 @@ fn verify_lab_with_timings(
 
     Ok(LabReport {
         lab_id: "living-world-test".into(),
+        profile: profile.into(),
         data_dir: data_dir.display().to_string(),
         git_sha: git_sha(),
         runtime_version: env!("CARGO_PKG_VERSION").into(),
@@ -478,6 +533,16 @@ fn verify_lab_with_timings(
 
 /// Full lab cycle: seed → tick → controlled reopen → crash recovery → tick → verify.
 pub fn run_lab(data_dir: &Path, tick_count: u64, report_path: &Path) -> Result<LabReport, String> {
+    run_lab_profile(data_dir, tick_count, report_path, "custom")
+}
+
+/// Full lab cycle with an explicit profile label for the report.
+pub fn run_lab_profile(
+    data_dir: &Path,
+    tick_count: u64,
+    report_path: &Path,
+    profile: &str,
+) -> Result<LabReport, String> {
     seed_lab(data_dir)?;
     let first = tick_count / 2;
     let second = tick_count.saturating_sub(first);
@@ -495,7 +560,29 @@ pub fn run_lab(data_dir: &Path, tick_count: u64, report_path: &Path) -> Result<L
         &controlled_reopen,
         &crash_recovery,
         &crash_method,
+        profile,
     )?;
+    // Alpha profile safety rails (wide, not latency SLOs).
+    if profile == LabProfile::Alpha.as_str() {
+        if report.invariant_scan.status != "pass" {
+            return Err("alpha profile: invariant scan failed".into());
+        }
+        if report.state_hash != report.replay_hash {
+            return Err("alpha profile: replay hash mismatch after reopen".into());
+        }
+        if report.journal_bytes > 64 * 1024 * 1024 {
+            return Err(format!(
+                "alpha profile: journal_bytes {} exceeds 64MiB safety ceiling",
+                report.journal_bytes
+            ));
+        }
+        if report.tick_ms > 120_000 {
+            return Err(format!(
+                "alpha profile: tick_ms {} exceeds 120s safety ceiling",
+                report.tick_ms
+            ));
+        }
+    }
     if let Some(parent) = report_path.parent() {
         fs::create_dir_all(parent).map_err(|error| format!("report mkdir: {error}"))?;
     }

@@ -75,7 +75,7 @@ cargo run -p nexus-testing --locked --bin nexus-cert-report -- "$REPORT_DIR" \
 echo "==> [living-world-test] deepen lab (M20)"
 rm -rf "$LWT_ABS"
 NEXUS_LWT_DATA_DIR="$LWT_ABS" NEXUS_LWT_REPORT="$LWT_REPORT" \
-  cargo run -p nexus-testing --locked --bin nexus-lwt -- run --count 50 \
+  cargo run -p nexus-testing --locked --bin nexus-lwt -- run --profile smoke \
   || fail_stage "living-world-test"
 
 if [[ -f docs/certification/waivers.toml ]]; then

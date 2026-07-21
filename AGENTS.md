@@ -108,7 +108,7 @@ cargo run -p nexus-testing --bin nexus-lwt -- run --count 80
 # report: $NEXUS_LWT_REPORT (default target/living-world-test/lab-report.json)
 ```
 
-Comandos: `seed`, `tick [--count N]`, `verify`, `run`. O `run` faz seed → ticks → controlled close/reopen → crash kill do host → ticks → verify. Seed inclui Trees extras, Creature, `trader`/`laborer-*`, gatherer/builder. O report traz `entity_count`, `schedule_count`, `journal_bytes`, `tick_ms`/`verify_ms`, `controlled_reopen`, `crash_recovery`, `crash_method`, `recovery`.
+Comandos: `seed`, `tick [--count N]`, `verify`, `run [--profile smoke|alpha|soak]`. O `run` faz seed → ticks → controlled close/reopen → crash kill do host → ticks → verify. Perfis: `smoke` (50, PR), `alpha` (≥1000, release), `soak` (longo). Seed inclui Trees extras, Creature, `trader`/`laborer-*`, gatherer/builder. O report traz `profile`, `entity_count`, `schedule_count`, `journal_bytes`, `tick_ms`/`verify_ms`, `controlled_reopen`, `crash_recovery`, `crash_method`, `recovery`.
 
 M21 (partitioning) permanece bloqueado: sem bottleneck medido, fencing, nem failover de writer.
 
