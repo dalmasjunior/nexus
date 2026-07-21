@@ -193,7 +193,7 @@ Living World Test lab (manual):
 
 ```bash
 cargo run -p nexus-testing --bin nexus-lwt -- run --count 80
-# lab-report.json: growth metrics + chaos kill/reopen
+# lab-report.json: growth metrics + controlled reopen + crash recovery
 ```
 
 Equivalent individual gates (use `--locked` so local and CI share the same `Cargo.lock`):

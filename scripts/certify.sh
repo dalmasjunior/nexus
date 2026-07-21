@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local-workspace World certification (Horizon V / M19–M20 deepen).
 # Stages: compile → static → tests → docs → registry → replay/migration → LWT → report.
-# Property / performance / full chaos stages remain waived; LWT includes kill/reopen chaos.
+# Property / performance / full chaos stages remain waived; LWT includes controlled reopen + host crash recovery.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
