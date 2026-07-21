@@ -1,0 +1,25 @@
+# Local-only Living World compose. Publishes on loopback only.
+services:
+  living-world:
+    build: .
+    image: nexus-living-world:local
+    ports:
+      - "127.0.0.1:7420:7420"
+    volumes:
+      - nexus-living-world-data:/var/lib/nexus
+    environment:
+      NEXUS_BIND: "0.0.0.0:7420"
+      NEXUS_ALLOW_INSECURE_REMOTE: "1"
+      NEXUS_DATA_DIR: /var/lib/nexus
+      NEXUS_TICK_MS: "1000"
+      RUST_LOG: info
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7420"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  nexus-living-world-data:

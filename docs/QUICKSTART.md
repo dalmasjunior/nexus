@@ -91,6 +91,17 @@ Do **not** delete unrelated paths. Lab data uses `data/living-world-test` or `$N
 | Non-loopback bind refused | Safety default | Use `127.0.0.1` or set `NEXUS_ALLOW_INSECURE_REMOTE=1` for local tests only |
 | Harvest ambiguous | Multiple Trees | `harvest <tree_id>` from `look` |
 
+## Optional: Docker (loopback only)
+
+```bash
+docker compose up --build -d
+cargo run -p nexus-cli   # still from the host against 127.0.0.1:7420
+docker compose down      # keeps named volume nexus-living-world-data
+docker volume rm nexus_nexus-living-world-data   # explicit data wipe only
+```
+
+Compose publishes `127.0.0.1:7420` only. Inside the container the process binds `0.0.0.0` with `NEXUS_ALLOW_INSECURE_REMOTE=1` — never publish that to all interfaces on the host.
+
 ## Next
 
 - [`ARCHITECTURE_OVERVIEW.md`](ARCHITECTURE_OVERVIEW.md)
