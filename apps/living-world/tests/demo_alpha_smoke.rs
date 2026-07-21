@@ -7,8 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nexus_protocol::{
-    ActionOutcome, ClientAction, ClientMessage, PROTOCOL_VERSION, ServerMessage,
-    SessionCredential, SessionRole, decode_line, encode_line,
+    ActionOutcome, ClientAction, ClientMessage, PROTOCOL_VERSION, ServerMessage, SessionCredential,
+    SessionRole, decode_line, encode_line,
 };
 
 struct Host {
@@ -31,20 +31,17 @@ fn spawn_host(data_dir: &std::path::Path) -> Host {
         let _ = std::fs::create_dir_all(data_dir);
         let mut child = Command::new(env!("CARGO_BIN_EXE_living-world"))
             .env("NEXUS_BIND", &address)
-            .env("NEXUS_TICK_MS", "50")
-            .env("NEXUS_CATCH_UP", "0")
             .env("NEXUS_DATA_DIR", data_dir)
-            .env("NEXUS_AGENTS", "1")
+            .env("NEXUS_AGENTS", "0")
+            .env("NEXUS_TICK_MS", "0")
+            .env("NEXUS_CATCH_UP", "0")
             .env("RUST_LOG", "error")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn host");
         if wait_for_port(&address) {
-            return Host {
-                child,
-                address,
-            };
+            return Host { child, address };
         }
         let _ = child.kill();
         let _ = child.wait();
@@ -109,12 +106,7 @@ fn sanitize(line: &str) -> String {
     // Never persist resume tokens in artifacts/transcripts.
     let mut out = line.trim_end().to_owned();
     if out.contains("\"token\"") || out.contains("resume_token") {
-        out = out
-            .split("\"token\"")
-            .next()
-            .unwrap_or(&out)
-            .to_owned()
-            + "\"token\":\"redacted\"}";
+        out = out.split("\"token\"").next().unwrap_or(&out).to_owned() + "\"token\":\"redacted\"}";
         if out.contains("resume_token") {
             out = "message{resume_token=redacted}".into();
         }
