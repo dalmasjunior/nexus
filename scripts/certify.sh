@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Local-workspace World certification (Horizon V / M19–M20 deepen).
 # Stages: compile → static → tests → docs → registry → replay/migration → LWT → report.
-# Property / performance / full chaos stages remain waived; LWT includes controlled reopen + host crash recovery.
+# Property foundational tests run; performance / full chaos stages remain waived.
+# LWT includes controlled reopen + host crash recovery.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -52,6 +53,10 @@ cargo clippy --workspace --all-targets --locked -- -D warnings || fail_stage "cl
 
 echo "==> [reducer/unit] test (--locked)"
 cargo test --workspace --locked || fail_stage "test"
+
+echo "==> [property] foundational (proptest, bounded cases)"
+cargo test -p nexus-runtime --locked --test property_foundational \
+  || fail_stage "property"
 
 echo "==> [docs]"
 ./scripts/check-docs.sh || fail_stage "docs"

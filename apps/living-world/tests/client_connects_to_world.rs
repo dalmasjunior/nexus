@@ -26,45 +26,53 @@ impl Drop for Host {
 }
 
 fn spawn_host() -> Host {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
-    let address = listener.local_addr().expect("addr").to_string();
-    drop(listener);
+    for attempt in 0..16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+        let address = listener.local_addr().expect("addr").to_string();
+        drop(listener);
 
-    let data_dir = std::env::temp_dir().join(format!(
-        "nexus-living-world-test-{}-{}",
-        std::process::id(),
-        address.replace(':', "_")
-    ));
-    let _ = std::fs::remove_dir_all(&data_dir);
+        let data_dir = std::env::temp_dir().join(format!(
+            "nexus-living-world-test-{}-{}-{}",
+            std::process::id(),
+            attempt,
+            address.replace(':', "_")
+        ));
+        let _ = std::fs::remove_dir_all(&data_dir);
 
-    let child = Command::new(env!("CARGO_BIN_EXE_living-world"))
-        .env("NEXUS_BIND", &address)
-        .env("NEXUS_TICK_MS", "0")
-        .env("NEXUS_CATCH_UP", "0")
-        .env("NEXUS_DATA_DIR", &data_dir)
-        .env("RUST_LOG", "error")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn living-world host");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_living-world"))
+            .env("NEXUS_BIND", &address)
+            .env("NEXUS_TICK_MS", "0")
+            .env("NEXUS_CATCH_UP", "0")
+            .env("NEXUS_DATA_DIR", &data_dir)
+            .env("RUST_LOG", "error")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn living-world host");
 
-    wait_for_port(&address);
-    Host {
-        child,
-        address,
-        data_dir,
+        if wait_for_port(&address) {
+            return Host {
+                child,
+                address,
+                data_dir,
+            };
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
+    panic!("world host did not open after retries");
 }
 
-fn wait_for_port(address: &str) {
+fn wait_for_port(address: &str) -> bool {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
         if std::net::TcpStream::connect(address).is_ok() {
-            return;
+            return true;
         }
         thread::sleep(Duration::from_millis(50));
     }
-    panic!("world host did not open {address}");
+    false
 }
 
 struct Wire {

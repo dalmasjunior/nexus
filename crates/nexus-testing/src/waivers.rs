@@ -221,10 +221,10 @@ mod tests {
         let registry = WaiverRegistry::load_default().expect("load waivers");
         assert_eq!(registry.certification_scope, "local-workspace");
         let today = "2026-07-16";
-        assert!(registry.covers("stage", "property_tests", today));
+        assert!(!registry.covers("stage", "property_tests", today));
         assert!(registry.covers("stage", "performance_tests", today));
         assert!(registry.covers("stage", "chaos_tests", today));
-        assert!(!registry.covers("stage", "property_tests", "2027-01-17"));
+        assert!(!registry.covers("stage", "performance_tests", "2027-01-17"));
     }
 
     #[test]
