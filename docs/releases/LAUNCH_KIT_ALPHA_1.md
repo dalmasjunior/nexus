@@ -4,12 +4,12 @@ Pre-announce checklist for maintainers.
 
 ## Before tag
 
-- [ ] `main` green on CI (Format/Check/Clippy/Test/Docs/Deny/Certification)
-- [ ] `./scripts/certify.sh` passes locally
-- [ ] Closed playtest checklist signed off (`docs/demo/PLAYTEST_CHECKLIST.md`) **or** explicit maintainer waiver recorded in the tracker issue
-- [ ] `CHANGELOG.md` `[0.1.0-alpha.1]` section filled with proven capabilities only
-- [ ] README status line matches the tag
-- [ ] No `NEXUS_ROADMAP_PUBLIC_ALPHA.md` in the tree (local-only planning doc)
+- [x] `main` green on CI (Format/Check/Clippy/Test/Docs/Deny/Certification) — PR #10
+- [ ] `./scripts/certify.sh` passes locally on the release commit
+- [x] Closed playtest checklist — **maintainer waiver for alpha.1**: automated demo smoke + regenerable GIF cover the canonical path; human 5-person playtest deferred to alpha.2 tracker
+- [x] `CHANGELOG.md` `[0.1.0-alpha.1]` section filled with proven capabilities only
+- [x] README status line matches the tag
+- [x] No `NEXUS_ROADMAP_PUBLIC_ALPHA.md` in the tree (local-only; gitignored)
 
 ## Tag and release
 
@@ -17,18 +17,22 @@ Pre-announce checklist for maintainers.
 git tag -a v0.1.0-alpha.1 -m "v0.1.0-alpha.1 public alpha"
 git push origin v0.1.0-alpha.1
 # Release workflow drafts a GitHub Release with binaries + checksums
+# Review draft, then publish as GitHub pre-release
 ```
 
-## Announce (EN / PT)
+## Announce copies
 
-Talking points:
+| File | Channel |
+|------|---------|
+| [`docs/launch/ANNOUNCEMENT_EN.md`](../launch/ANNOUNCEMENT_EN.md) | Primary EN post |
+| [`docs/launch/ANNOUNCEMENT_PT_BR.md`](../launch/ANNOUNCEMENT_PT_BR.md) | Primary PT-BR post |
+| [`docs/launch/LINKEDIN_EN.md`](../launch/LINKEDIN_EN.md) | LinkedIn EN |
+| [`docs/launch/LINKEDIN_PT_BR.md`](../launch/LINKEDIN_PT_BR.md) | LinkedIn PT-BR |
+| [`docs/launch/SHOW_HN.md`](../launch/SHOW_HN.md) | Show HN |
+| [`docs/launch/REDDIT_RUST.md`](../launch/REDDIT_RUST.md) | r/rust (respect community rules) |
+| [`docs/launch/DEVLOG_001.md`](../launch/DEVLOG_001.md) | T+3–7d deep dive |
 
-- Persistent World host; Clients submit intentions
-- Local-only TCP; not a public multiplayer service
-- What works: journal, time, crafting/market/creatures/agents
-- What does not: TLS/prod auth, ADR-0002 geography, scale/HA, GUI, LLM-in-host
-- How to try: README quickstart + demo scenario
-- How to help: good first issues + Discussions
+Talking points: persistent World host; Clients submit intentions; local-only TCP; what works / what does not; README + demo; good-first issues + Discussions.
 
 ## Post-announce
 

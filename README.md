@@ -2,9 +2,9 @@
 
 > Nexus is an experimental open-source runtime for persistent worlds that continue, evolve, and remember when no player is connected.
 
-![Demo placeholder](docs/assets/demo.gif)
+![Public alpha demo](docs/assets/demo.gif)
 
-> Replace this GIF with the recorded public-alpha demo once `docs/assets/demo.gif` is published (Milestone 6.3). Until then, follow the [suggested demo path](#suggested-demo-path) below.
+> Terminal journey: connect → forest harvest → shelter → disconnect → host continues → resume. Regenerate with [`./assets/demo/record.sh`](assets/demo/record.sh).
 
 ## Status
 
