@@ -22,7 +22,7 @@ cargo run -p nexus-cli
 | 2 | CLI connects | `whoami` lines; projection mentions village | 2s |
 | 3 | `look` | Village / traveler visible | 1s |
 | 4 | `go forest` | Accepted; Lens shows forest | 1s |
-| 5 | `harvest` | Process starts; completes after World Time | 3–15s |
+| 5 | `harvest <tree_id>` (from `look`; fresh seed often `harvest 3`) | Process starts; completes after World Time | 3–15s |
 | 6 | `learn` | Recipe Knowledge gained | 1s |
 | 7 | `go village` | Back in village with wood | 1s |
 | 8 | `build` | Shelter process completes | 3–15s |
@@ -38,7 +38,7 @@ Optional second Client: harvest → `offer` / `accept` in village (see QUICKSTAR
 
 - Do not show `.nexus/credentials.json` contents or resume tokens.
 - Prefer a clean terminal font; crop to host + Client panes.
-- Replace `docs/assets/demo.gif` when a real recording is ready.
+- Regenerate media with `./assets/demo/record.sh` (writes `assets/demo/nexus-alpha.gif` and syncs `docs/assets/demo.gif`).
 
 ## Automation
 

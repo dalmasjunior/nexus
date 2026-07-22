@@ -8,3 +8,4 @@
 .DS_Store
 /Cargo.lock.bak
 NEXUS_ROADMAP_PUBLIC_ALPHA.md
+.nexus/
