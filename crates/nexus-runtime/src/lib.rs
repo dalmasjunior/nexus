@@ -4,13 +4,11 @@
 
 #![forbid(unsafe_code)]
 
-mod agents;
 mod resolution;
 mod result;
 
-pub use agents::AgentController;
 pub use nexus_persistence::{StoredActionOutcome, StoredObserver};
-pub use resolution::Runtime;
+pub use resolution::{PendingClientAction, Runtime};
 pub use result::{AcceptedAction, ActionResult};
 
 use nexus_core::NexusResult;

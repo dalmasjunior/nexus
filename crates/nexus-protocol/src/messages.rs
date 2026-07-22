@@ -1,7 +1,9 @@
-//! Observer-oriented protocol messages (Milestones 7–8).
+//! Observer-oriented protocol messages (nexus-wire v4).
 //!
-//! Wire transport remains newline-delimited JSON (`nexus-wire`). Message names
-//! follow the roadmap observer protocol surface.
+//! Wire transport remains newline-delimited JSON. Session identity uses
+//! role + hashed resume credentials (ADR-0003).
+
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -10,12 +12,61 @@ pub const PROTOCOL_NAME: &str = "nexus-wire";
 
 /// Protocol version spoken by this crate.
 ///
-/// Version 3 adds Player identity binding on Session open/ack (Milestone 8).
-pub const PROTOCOL_VERSION: u32 = 3;
+/// Version 4 introduces `SessionRole` and resume tokens (ADR-0003).
+pub const PROTOCOL_VERSION: u32 = 4;
+
+/// Session capability requested at open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRole {
+    /// Creates/resumes a Player with optional control grant.
+    Player,
+    /// Query-only Observer; no Player, no control grant.
+    Observer,
+    /// External controller Client with allowlisted Actions when enabled.
+    Controller,
+}
+
+/// How the Client authenticates the Session.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionCredential {
+    /// Mint a new subject and one-time resume token.
+    New,
+    /// Resume a prior subject with its resume token.
+    Resume {
+        /// Player id (role Player) or Observer/Controller subject id.
+        subject_id: u64,
+        /// Observer id when resuming a Player Session that already had one.
+        #[serde(default)]
+        observer_id: Option<u64>,
+        /// Raw resume token (never logged).
+        token: String,
+    },
+}
+
+impl fmt::Debug for SessionCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::New => f.write_str("New"),
+            Self::Resume {
+                subject_id,
+                observer_id,
+                ..
+            } => f
+                .debug_struct("Resume")
+                .field("subject_id", subject_id)
+                .field("observer_id", observer_id)
+                .field("token", &"<redacted>")
+                .finish(),
+        }
+    }
+}
 
 /// Messages sent by Clients to the runtime.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
 pub enum ClientMessage {
     /// `protocol.hello`
     Hello {
@@ -26,12 +77,10 @@ pub enum ClientMessage {
     SessionOpen {
         /// Human-readable Client label for diagnostics.
         client_name: String,
-        /// Optional Observer identity to resume across reconnect.
-        #[serde(default)]
-        observer_id: Option<u64>,
-        /// Optional Player identity to resume across reconnect.
-        #[serde(default)]
-        player_id: Option<u64>,
+        /// Requested Session role.
+        role: SessionRole,
+        /// New identity or resume credential.
+        credential: SessionCredential,
     },
     /// `query.execute`
     QueryExecute {
@@ -70,6 +119,7 @@ pub enum ClientMessage {
 /// Client Action payload for `action.submit`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
 pub enum ClientAction {
     /// Move a controlled Entity by Boundary name.
     Move {
@@ -129,8 +179,9 @@ pub enum ClientAction {
 }
 
 /// Messages sent by the runtime to Clients.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
 pub enum ServerMessage {
     /// `protocol.hello` acknowledgement.
     HelloAck {
@@ -145,8 +196,12 @@ pub enum ServerMessage {
         session_id: u64,
         /// Stable Observer identity (survives reconnect).
         observer_id: u64,
-        /// Stable Player identity (survives reconnect; not an Entity).
-        player_id: u64,
+        /// Stable Player identity when role is Player; absent for Observer.
+        #[serde(default)]
+        player_id: Option<u64>,
+        /// One-time resume token; present only for `SessionCredential::New`.
+        #[serde(default)]
+        resume_token: Option<String>,
     },
     /// `subscription.create` acknowledgement.
     SubscriptionCreated {
@@ -196,9 +251,78 @@ pub enum ServerMessage {
     },
 }
 
+impl fmt::Debug for ServerMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HelloAck {
+                protocol_version,
+                protocol_name,
+            } => f
+                .debug_struct("HelloAck")
+                .field("protocol_version", protocol_version)
+                .field("protocol_name", protocol_name)
+                .finish(),
+            Self::SessionOpened {
+                session_id,
+                observer_id,
+                player_id,
+                resume_token,
+            } => f
+                .debug_struct("SessionOpened")
+                .field("session_id", session_id)
+                .field("observer_id", observer_id)
+                .field("player_id", player_id)
+                .field("resume_token", &resume_token.as_ref().map(|_| "<redacted>"))
+                .finish(),
+            Self::SubscriptionCreated {
+                subscription_id,
+                cursor,
+            } => f
+                .debug_struct("SubscriptionCreated")
+                .field("subscription_id", subscription_id)
+                .field("cursor", cursor)
+                .finish(),
+            Self::ProjectionSnapshot {
+                observer_id,
+                revision,
+                text,
+            } => f
+                .debug_struct("ProjectionSnapshot")
+                .field("observer_id", observer_id)
+                .field("revision", revision)
+                .field("text", text)
+                .finish(),
+            Self::ProjectionDelta {
+                observer_id,
+                from_revision,
+                to_revision,
+                text,
+            } => f
+                .debug_struct("ProjectionDelta")
+                .field("observer_id", observer_id)
+                .field("from_revision", from_revision)
+                .field("to_revision", to_revision)
+                .field("text", text)
+                .finish(),
+            Self::ActionResult { action_id, outcome } => f
+                .debug_struct("ActionResult")
+                .field("action_id", action_id)
+                .field("outcome", outcome)
+                .finish(),
+            Self::QueryResult { query_id, result } => f
+                .debug_struct("QueryResult")
+                .field("query_id", query_id)
+                .field("result", result)
+                .finish(),
+            Self::Error { message } => f.debug_struct("Error").field("message", message).finish(),
+        }
+    }
+}
+
 /// Body of a query result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
 pub enum QueryResultBody {
     /// Look/query projection snapshot.
     Projection {
@@ -219,6 +343,7 @@ pub enum QueryResultBody {
 /// Wire representation of Action outcomes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
 pub enum ActionOutcome {
     /// Action accepted and Events committed.
     Accepted,

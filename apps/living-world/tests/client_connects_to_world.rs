@@ -1,4 +1,4 @@
-//! Proves observer protocol and Milestone 8 Player control.
+//! Proves observer protocol and Milestone 8 Player control (nexus-wire v4).
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use nexus_protocol::{
     ActionOutcome, ClientAction, ClientMessage, PROTOCOL_VERSION, QueryResultBody, ServerMessage,
-    decode_line, encode_line,
+    SessionCredential, SessionRole, decode_line, encode_line,
 };
 
 struct Host {
@@ -26,45 +26,53 @@ impl Drop for Host {
 }
 
 fn spawn_host() -> Host {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
-    let address = listener.local_addr().expect("addr").to_string();
-    drop(listener);
+    for attempt in 0..16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+        let address = listener.local_addr().expect("addr").to_string();
+        drop(listener);
 
-    let data_dir = std::env::temp_dir().join(format!(
-        "nexus-living-world-test-{}-{}",
-        std::process::id(),
-        address.replace(':', "_")
-    ));
-    let _ = std::fs::remove_dir_all(&data_dir);
+        let data_dir = std::env::temp_dir().join(format!(
+            "nexus-living-world-test-{}-{}-{}",
+            std::process::id(),
+            attempt,
+            address.replace(':', "_")
+        ));
+        let _ = std::fs::remove_dir_all(&data_dir);
 
-    let child = Command::new(env!("CARGO_BIN_EXE_living-world"))
-        .env("NEXUS_BIND", &address)
-        .env("NEXUS_TICK_MS", "0")
-        .env("NEXUS_CATCH_UP", "0")
-        .env("NEXUS_DATA_DIR", &data_dir)
-        .env("RUST_LOG", "error")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn living-world host");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_living-world"))
+            .env("NEXUS_BIND", &address)
+            .env("NEXUS_TICK_MS", "0")
+            .env("NEXUS_CATCH_UP", "0")
+            .env("NEXUS_DATA_DIR", &data_dir)
+            .env("RUST_LOG", "error")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn living-world host");
 
-    wait_for_port(&address);
-    Host {
-        child,
-        address,
-        data_dir,
+        if wait_for_port(&address) {
+            return Host {
+                child,
+                address,
+                data_dir,
+            };
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
+    panic!("world host did not open after retries");
 }
 
-fn wait_for_port(address: &str) {
+fn wait_for_port(address: &str) -> bool {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
         if std::net::TcpStream::connect(address).is_ok() {
-            return;
+            return true;
         }
         thread::sleep(Duration::from_millis(50));
     }
-    panic!("world host did not open {address}");
+    false
 }
 
 struct Wire {
@@ -74,7 +82,17 @@ struct Wire {
 
 impl Wire {
     fn connect(address: &str) -> Self {
-        let stream = std::net::TcpStream::connect(address).expect("connect");
+        let start = Instant::now();
+        let stream = loop {
+            match std::net::TcpStream::connect(address) {
+                Ok(stream) => break stream,
+                Err(error) if start.elapsed() < Duration::from_secs(5) => {
+                    thread::sleep(Duration::from_millis(50));
+                    let _ = error;
+                }
+                Err(error) => panic!("connect: {error}"),
+            }
+        };
         let writer = stream.try_clone().expect("clone");
         Self {
             reader: BufReader::new(stream),
@@ -95,12 +113,11 @@ impl Wire {
     }
 }
 
-fn open_session(
+fn open_player(
     wire: &mut Wire,
     client_name: &str,
-    observer_id: Option<u64>,
-    player_id: Option<u64>,
-) -> (u64, u64, u64) {
+    credential: SessionCredential,
+) -> (u64, u64, u64, Option<String>) {
     wire.send(&ClientMessage::Hello {
         protocol_version: PROTOCOL_VERSION,
     });
@@ -108,22 +125,25 @@ fn open_session(
 
     wire.send(&ClientMessage::SessionOpen {
         client_name: client_name.into(),
-        observer_id,
-        player_id,
+        role: SessionRole::Player,
+        credential,
     });
+    let response = wire.recv();
     let ServerMessage::SessionOpened {
         observer_id,
         player_id,
+        resume_token,
         ..
-    } = wire.recv()
+    } = response
     else {
-        panic!("expected session opened");
+        panic!("expected session opened, got {response:?}");
     };
+    let player_id = player_id.expect("player session has player_id");
     let ServerMessage::ProjectionSnapshot { revision, text, .. } = wire.recv() else {
         panic!("expected initial projection");
     };
     assert!(text.contains("you:") || text.contains("exits:") || text.contains("World"));
-    (observer_id, player_id, revision)
+    (observer_id, player_id, revision, resume_token)
 }
 
 #[test]
@@ -131,8 +151,10 @@ fn client_can_look_move_reconnect_and_resolve_action() {
     let host = spawn_host();
     let mut wire = Wire::connect(&host.address);
 
-    let (observer_id, player_id, revision) = open_session(&mut wire, "test-client", None, None);
+    let (observer_id, player_id, revision, token) =
+        open_player(&mut wire, "test-client", SessionCredential::New);
     assert!(player_id > 0);
+    let token = token.expect("new player receives resume token once");
 
     wire.send(&ClientMessage::ActionSubmit {
         action_id: 1,
@@ -151,14 +173,21 @@ fn client_can_look_move_reconnect_and_resolve_action() {
         ServerMessage::ProjectionDelta { .. } | ServerMessage::ProjectionSnapshot { .. }
     ));
 
-    // Drop connection without SessionClose (lost response / reconnect scenario).
     drop(wire);
 
     let mut wire = Wire::connect(&host.address);
-    let (resumed_observer, resumed_player, resumed_revision) =
-        open_session(&mut wire, "test-client", Some(observer_id), Some(player_id));
+    let (resumed_observer, resumed_player, resumed_revision, resumed_token) = open_player(
+        &mut wire,
+        "test-client",
+        SessionCredential::Resume {
+            subject_id: player_id,
+            observer_id: Some(observer_id),
+            token,
+        },
+    );
     assert_eq!(resumed_observer, observer_id);
     assert_eq!(resumed_player, player_id);
+    assert!(resumed_token.is_none());
 
     wire.send(&ClientMessage::SubscriptionCreate {
         subscription_id: 1,
@@ -193,10 +222,93 @@ fn client_can_look_move_reconnect_and_resolve_action() {
 }
 
 #[test]
+fn wrong_token_is_rejected_uniformly() {
+    let host = spawn_host();
+    let mut wire = Wire::connect(&host.address);
+    let (observer_id, player_id, _, token) =
+        open_player(&mut wire, "alice", SessionCredential::New);
+    assert!(token.is_some());
+    wire.send(&ClientMessage::SessionClose);
+    drop(wire);
+
+    let mut wire = Wire::connect(&host.address);
+    wire.send(&ClientMessage::Hello {
+        protocol_version: PROTOCOL_VERSION,
+    });
+    assert!(matches!(wire.recv(), ServerMessage::HelloAck { .. }));
+    wire.send(&ClientMessage::SessionOpen {
+        client_name: "alice".into(),
+        role: SessionRole::Player,
+        credential: SessionCredential::Resume {
+            subject_id: player_id,
+            observer_id: Some(observer_id),
+            token: "00".repeat(32),
+        },
+    });
+    let ServerMessage::Error { message } = wire.recv() else {
+        panic!("expected credential error");
+    };
+    assert_eq!(message, "credential_invalid");
+}
+
+#[test]
+fn observer_role_does_not_create_player() {
+    let host = spawn_host();
+    let mut wire = Wire::connect(&host.address);
+    wire.send(&ClientMessage::Hello {
+        protocol_version: PROTOCOL_VERSION,
+    });
+    assert!(matches!(wire.recv(), ServerMessage::HelloAck { .. }));
+    wire.send(&ClientMessage::SessionOpen {
+        client_name: "watcher".into(),
+        role: SessionRole::Observer,
+        credential: SessionCredential::New,
+    });
+    let ServerMessage::SessionOpened {
+        player_id,
+        resume_token,
+        ..
+    } = wire.recv()
+    else {
+        panic!("expected session opened");
+    };
+    assert!(player_id.is_none());
+    assert!(resume_token.is_some());
+    let _ = wire.recv(); // projection
+
+    wire.send(&ClientMessage::ActionSubmit {
+        action_id: 1,
+        action: ClientAction::LearnShelterRecipe,
+    });
+    let ServerMessage::ActionResult { outcome, .. } = wire.recv() else {
+        panic!("expected action result");
+    };
+    assert!(matches!(
+        outcome,
+        ActionOutcome::Rejected { reason } if reason.contains("observer")
+    ));
+}
+
+#[test]
+fn protocol_v3_hello_is_rejected() {
+    let host = spawn_host();
+    let mut wire = Wire::connect(&host.address);
+    wire.send(&ClientMessage::Hello {
+        protocol_version: 3,
+    });
+    let ServerMessage::Error { message } = wire.recv() else {
+        panic!("expected protocol error");
+    };
+    assert!(message.contains("upgrade") || message.contains("v4") || message.contains('4'));
+}
+
+#[test]
 fn player_control_survives_reconnect_and_revoke_blocks_move() {
     let host = spawn_host();
     let mut wire = Wire::connect(&host.address);
-    let (observer_id, player_id, revision) = open_session(&mut wire, "alice", None, None);
+    let (observer_id, player_id, revision, token) =
+        open_player(&mut wire, "alice", SessionCredential::New);
+    let token = token.expect("token");
 
     wire.send(&ClientMessage::ActionSubmit {
         action_id: 1,
@@ -212,15 +324,21 @@ fn player_control_survives_reconnect_and_revoke_blocks_move() {
             ..
         }
     ));
-    let _ = wire.recv(); // projection update
+    let _ = wire.recv();
 
     wire.send(&ClientMessage::SessionClose);
     drop(wire);
 
-    // Reconnect with the same Player; control and Entity must still exist.
     let mut wire = Wire::connect(&host.address);
-    let (_, resumed_player, revision) =
-        open_session(&mut wire, "alice", Some(observer_id), Some(player_id));
+    let (_, resumed_player, revision, _) = open_player(
+        &mut wire,
+        "alice",
+        SessionCredential::Resume {
+            subject_id: player_id,
+            observer_id: Some(observer_id),
+            token,
+        },
+    );
     assert_eq!(resumed_player, player_id);
 
     wire.send(&ClientMessage::ActionSubmit {
@@ -285,12 +403,12 @@ fn player_control_survives_reconnect_and_revoke_blocks_move() {
 }
 
 #[test]
-fn second_player_is_granted_trader_for_co_op() {
+fn second_player_gets_distinct_durable_body() {
     let host = spawn_host();
     let mut alice = Wire::connect(&host.address);
-    let (_observer, _player, revision) = open_session(&mut alice, "alice", None, None);
+    let (_observer, alice_player, revision, _) =
+        open_player(&mut alice, "alice", SessionCredential::New);
 
-    // First Player claims traveler via auto-grant.
     alice.send(&ClientMessage::ActionSubmit {
         action_id: 1,
         action: ClientAction::Move {
@@ -307,9 +425,9 @@ fn second_player_is_granted_trader_for_co_op() {
     ));
     let _ = alice.recv();
 
-    // Second Player receives the seeded trader and can act independently.
     let mut bob = Wire::connect(&host.address);
-    let (_observer, _player, revision) = open_session(&mut bob, "bob", None, None);
+    let (_observer, bob_player, revision, _) = open_player(&mut bob, "bob", SessionCredential::New);
+    assert_ne!(alice_player, bob_player);
     bob.send(&ClientMessage::QueryExecute {
         query_id: 1,
         query: "look".into(),
@@ -322,8 +440,8 @@ fn second_player_is_granted_trader_for_co_op() {
         panic!("expected projection body");
     };
     assert!(
-        text.contains("trader"),
-        "second Client should embody trader, got:\n{text}"
+        text.contains(&format!("traveler-{bob_player}")) || text.contains("you:"),
+        "second Client should embody traveler-{bob_player}, got:\n{text}"
     );
 
     bob.send(&ClientMessage::ActionSubmit {
@@ -340,4 +458,21 @@ fn second_player_is_granted_trader_for_co_op() {
             ..
         }
     ));
+}
+
+#[test]
+fn sixteen_players_receive_distinct_bodies() {
+    let host = spawn_host();
+    let mut players = Vec::new();
+    let mut wires = Vec::new();
+    for i in 0..16 {
+        let mut wire = Wire::connect(&host.address);
+        let (observer, player, _, token) =
+            open_player(&mut wire, &format!("p{i}"), SessionCredential::New);
+        assert!(token.is_some());
+        assert!(!players.iter().any(|&(_, p)| p == player));
+        players.push((observer, player));
+        wires.push(wire);
+    }
+    assert_eq!(players.len(), 16);
 }

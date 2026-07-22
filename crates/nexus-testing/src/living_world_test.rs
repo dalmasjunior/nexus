@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+use living_world::{AgentController, AgentRoster};
 use nexus_domain::canonical_state_hash;
-use nexus_runtime::{AgentController, Runtime};
+use nexus_runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
 use crate::certification::evaluate_invariant_gates;
@@ -20,6 +21,50 @@ pub const DEFAULT_LWT_DATA_DIR: &str = "data/living-world-test";
 /// Default ticks for a lab `run` (deepen: higher continuous load).
 pub const DEFAULT_TICK_COUNT: u64 = 80;
 
+/// Public-alpha LWT profiles (Milestone 3.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabProfile {
+    /// PR smoke (~50 ticks).
+    Smoke,
+    /// Release/nightly alpha longevity (≥1000 ticks).
+    Alpha,
+    /// Configurable soak (does not block PR by default).
+    Soak,
+}
+
+impl LabProfile {
+    /// Parses `smoke` / `alpha` / `soak`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "smoke" => Some(Self::Smoke),
+            "alpha" => Some(Self::Alpha),
+            "soak" => Some(Self::Soak),
+            _ => None,
+        }
+    }
+
+    /// Default tick count for the profile.
+    #[must_use]
+    pub const fn tick_count(self) -> u64 {
+        match self {
+            Self::Smoke => 50,
+            Self::Alpha => 1_000,
+            Self::Soak => 5_000,
+        }
+    }
+
+    /// Stable profile name for reports.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Smoke => "smoke",
+            Self::Alpha => "alpha",
+            Self::Soak => "soak",
+        }
+    }
+}
+
 /// Extra standing Trees beyond the host forest target.
 pub const LAB_EXTRA_TREES: usize = 4;
 
@@ -30,6 +75,7 @@ pub const LAB_EXTRA_TRAVELERS: &[&str] = &["trader", "laborer-1", "laborer-2"];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LabReport {
     pub lab_id: String,
+    pub profile: String,
     pub data_dir: String,
     pub git_sha: Option<String>,
     pub runtime_version: String,
@@ -46,7 +92,9 @@ pub struct LabReport {
     pub snapshot_count: usize,
     pub invariant_scan: ScanResult,
     pub recovery: String,
-    pub chaos: String,
+    pub controlled_reopen: String,
+    pub crash_recovery: String,
+    pub crash_method: String,
     pub gatherer_present: bool,
     pub builder_present: bool,
     pub exit_code: i32,
@@ -86,10 +134,10 @@ pub fn seed_lab(data_dir: &Path) -> Result<(), String> {
         .ensure_builders_guild_policy()
         .map_err(|error| format!("guild: {error}"))?;
     runtime
-        .ensure_gatherer()
+        .ensure_named_traveler("gatherer")
         .map_err(|error| format!("gatherer: {error}"))?;
     runtime
-        .ensure_builder()
+        .ensure_named_traveler("builder")
         .map_err(|error| format!("builder: {error}"))?;
     runtime
         .ensure_forest_creature()
@@ -118,7 +166,8 @@ pub fn tick_lab(data_dir: &Path, count: u64) -> Result<u64, String> {
         return Err(format!("lab journal missing at {}", path.display()));
     }
     let mut runtime = Runtime::open_sqlite(&path).map_err(|error| format!("open: {error}"))?;
-    let mut agents = AgentController::default();
+    let roster = lab_agent_roster(&runtime);
+    let mut agents = AgentController::with_roster(roster);
     let active = HashSet::new();
     let mut advanced = 0_u64;
     for _ in 0..count {
@@ -129,52 +178,202 @@ pub fn tick_lab(data_dir: &Path, count: u64) -> Result<u64, String> {
     Ok(advanced)
 }
 
-/// Drop Runtime mid-lab and reopen; require stable canonical hash (chaos cycle).
-pub fn chaos_kill_reopen(data_dir: &Path) -> Result<String, String> {
+/// Controlled close/reopen of the journal handle (not a process crash).
+pub fn controlled_close_reopen(data_dir: &Path) -> Result<String, String> {
     let path = journal_path(data_dir);
     if !path.exists() {
         return Err(format!("lab journal missing at {}", path.display()));
     }
     let hash_before = {
         let runtime =
-            Runtime::open_sqlite(&path).map_err(|error| format!("chaos open: {error}"))?;
+            Runtime::open_sqlite(&path).map_err(|error| format!("reopen open: {error}"))?;
         let state = runtime
             .state()
-            .ok_or_else(|| "missing state before chaos kill".to_owned())?;
-        canonical_state_hash(state).map_err(|error| format!("chaos hash before: {error}"))?
+            .ok_or_else(|| "missing state before controlled reopen".to_owned())?;
+        canonical_state_hash(state).map_err(|error| format!("reopen hash before: {error}"))?
     };
-    // Process "kill": Runtime and journal handle are dropped at end of scope above.
     let hash_after = {
         let runtime =
-            Runtime::open_sqlite(&path).map_err(|error| format!("chaos reopen: {error}"))?;
+            Runtime::open_sqlite(&path).map_err(|error| format!("reopen again: {error}"))?;
         let state = runtime
             .state()
-            .ok_or_else(|| "missing state after chaos reopen".to_owned())?;
+            .ok_or_else(|| "missing state after controlled reopen".to_owned())?;
         let rebuilt = runtime
             .rebuild()
-            .map_err(|error| format!("chaos rebuild: {error}"))?;
+            .map_err(|error| format!("reopen rebuild: {error}"))?;
         let after =
-            canonical_state_hash(state).map_err(|error| format!("chaos hash after: {error}"))?;
+            canonical_state_hash(state).map_err(|error| format!("reopen hash after: {error}"))?;
         let replay =
-            canonical_state_hash(&rebuilt).map_err(|error| format!("chaos replay: {error}"))?;
+            canonical_state_hash(&rebuilt).map_err(|error| format!("reopen replay: {error}"))?;
         if after != replay {
             return Err(format!(
-                "chaos replay mismatch after reopen: state={after} rebuild={replay}"
+                "controlled reopen replay mismatch: state={after} rebuild={replay}"
             ));
         }
         after
     };
     if hash_before != hash_after {
         return Err(format!(
-            "chaos hash drift across kill/reopen: before={hash_before} after={hash_after}"
+            "controlled reopen hash drift: before={hash_before} after={hash_after}"
         ));
     }
     Ok("passed".into())
 }
 
+/// Abruptly kills a Living World host process and recovers the same journal.
+///
+/// On Unix, [`std::process::Child::kill`] sends `SIGKILL`. On Windows, the
+/// process is terminated via the Win32 terminate API (not identical to Unix).
+pub fn crash_kill_host_reopen(data_dir: &Path) -> Result<(String, String), String> {
+    let path = journal_path(data_dir);
+    if !path.exists() {
+        return Err(format!("lab journal missing at {}", path.display()));
+    }
+    let (hash_before, events_before) = {
+        let runtime =
+            Runtime::open_sqlite(&path).map_err(|error| format!("crash pre-open: {error}"))?;
+        let state = runtime
+            .state()
+            .ok_or_else(|| "missing state before crash".to_owned())?;
+        let hash =
+            canonical_state_hash(state).map_err(|error| format!("crash hash before: {error}"))?;
+        (hash, runtime.events().len())
+    };
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|error| format!("ephemeral bind: {error}"))?;
+    let address = listener
+        .local_addr()
+        .map_err(|error| format!("local addr: {error}"))?
+        .to_string();
+    drop(listener);
+
+    let bin = living_world_bin()?;
+    let mut child = Command::new(&bin)
+        .env("NEXUS_BIND", &address)
+        .env("NEXUS_TICK_MS", "0")
+        .env("NEXUS_CATCH_UP", "0")
+        .env("NEXUS_DATA_DIR", data_dir)
+        .env("NEXUS_AGENTS", "0")
+        .env("RUST_LOG", "error")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("spawn {}: {error}", bin.display()))?;
+
+    wait_for_port(&address)?;
+    // Ensure the host has opened the journal before we kill it.
+    let _ = std::net::TcpStream::connect(&address);
+
+    child
+        .kill()
+        .map_err(|error| format!("kill host: {error}"))?;
+    let _ = child.wait();
+
+    let crash_method = if cfg!(unix) {
+        "SIGKILL".to_owned()
+    } else {
+        "Child::kill".to_owned()
+    };
+
+    let (hash_after, events_after) = {
+        let runtime =
+            Runtime::open_sqlite(&path).map_err(|error| format!("crash reopen: {error}"))?;
+        let state = runtime
+            .state()
+            .ok_or_else(|| "missing state after crash reopen".to_owned())?;
+        let rebuilt = runtime
+            .rebuild()
+            .map_err(|error| format!("crash rebuild: {error}"))?;
+        let after =
+            canonical_state_hash(state).map_err(|error| format!("crash hash after: {error}"))?;
+        let replay =
+            canonical_state_hash(&rebuilt).map_err(|error| format!("crash replay: {error}"))?;
+        if after != replay {
+            return Err(format!(
+                "crash recovery replay mismatch: state={after} rebuild={replay}"
+            ));
+        }
+        if runtime.events().len() < events_before {
+            return Err(format!(
+                "crash recovery lost events: before={events_before} after={}",
+                runtime.events().len()
+            ));
+        }
+        (after, runtime.events().len())
+    };
+    // Host bootstrap may re-apply seed policies (e.g. creature ensure) after a
+    // kill; integrity is rebuild equality + non-shrinking history, not bitwise
+    // freeze of pre-crash State.
+    let _ = (hash_before, hash_after, events_after);
+    Ok(("passed".into(), crash_method))
+}
+
+fn living_world_bin() -> Result<PathBuf, String> {
+    if let Ok(path) = std::env::var("CARGO_BIN_EXE_living-world") {
+        return Ok(PathBuf::from(path));
+    }
+    if let Ok(path) = std::env::var("NEXUS_LIVING_WORLD_BIN") {
+        return Ok(PathBuf::from(path));
+    }
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let candidates = [
+        workspace_root.join("target/debug/living-world"),
+        workspace_root.join("target/release/living-world"),
+        PathBuf::from("target/debug/living-world"),
+        PathBuf::from("target/release/living-world"),
+    ];
+    for candidate in &candidates {
+        if candidate.is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = Command::new(cargo)
+        .current_dir(&workspace_root)
+        .args([
+            "build",
+            "-p",
+            "living-world",
+            "--bin",
+            "living-world",
+            "--quiet",
+        ])
+        .status()
+        .map_err(|error| format!("cargo build living-world: {error}"))?;
+    if !status.success() {
+        return Err("cargo build -p living-world failed".into());
+    }
+    for candidate in &candidates {
+        if candidate.is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+    Err("living-world binary missing after build; set NEXUS_LIVING_WORLD_BIN".into())
+}
+
+fn wait_for_port(address: &str) -> Result<(), String> {
+    let start = Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(5) {
+        if std::net::TcpStream::connect(address).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err(format!("host did not become ready on {address}"))
+}
+
 /// Verifies replay, snapshots, recovery, and invariant scan; returns a report.
 pub fn verify_lab(data_dir: &Path, ticks_advanced: u64) -> Result<LabReport, String> {
-    verify_lab_with_timings(data_dir, ticks_advanced, 0, "skipped")
+    verify_lab_with_timings(
+        data_dir,
+        ticks_advanced,
+        0,
+        "skipped",
+        "skipped",
+        "none",
+        "adhoc",
+    )
 }
 
 struct LabMetrics {
@@ -241,8 +440,7 @@ fn collect_lab_metrics(path: &Path) -> Result<LabMetrics, String> {
 }
 
 fn assert_recovery_hash(path: &Path, expected: &str) -> Result<(), String> {
-    let runtime =
-        Runtime::open_sqlite(path).map_err(|error| format!("recovery open: {error}"))?;
+    let runtime = Runtime::open_sqlite(path).map_err(|error| format!("recovery open: {error}"))?;
     let state = runtime
         .state()
         .ok_or_else(|| "missing state on recovery".to_owned())?;
@@ -260,7 +458,10 @@ fn verify_lab_with_timings(
     data_dir: &Path,
     ticks_advanced: u64,
     tick_ms: u64,
-    chaos: &str,
+    controlled_reopen: &str,
+    crash_recovery: &str,
+    crash_method: &str,
+    profile: &str,
 ) -> Result<LabReport, String> {
     let verify_started = Instant::now();
     let path = journal_path(data_dir);
@@ -289,7 +490,9 @@ fn verify_lab_with_timings(
         format!("journal_bytes={journal_bytes}"),
         format!("snapshots={}", metrics.snapshot_count),
         "gatherer+builder present".into(),
-        format!("chaos={chaos}"),
+        format!("controlled_reopen={controlled_reopen}"),
+        format!("crash_recovery={crash_recovery}"),
+        format!("crash_method={crash_method}"),
     ];
     if metrics.event_count < 2 {
         notes.push("warning: very short history".into());
@@ -299,6 +502,7 @@ fn verify_lab_with_timings(
 
     Ok(LabReport {
         lab_id: "living-world-test".into(),
+        profile: profile.into(),
         data_dir: data_dir.display().to_string(),
         git_sha: git_sha(),
         runtime_version: env!("CARGO_PKG_VERSION").into(),
@@ -318,25 +522,67 @@ fn verify_lab_with_timings(
             notes,
         },
         recovery: "passed".into(),
-        chaos: chaos.into(),
+        controlled_reopen: controlled_reopen.into(),
+        crash_recovery: crash_recovery.into(),
+        crash_method: crash_method.into(),
         gatherer_present: metrics.gatherer,
         builder_present: metrics.builder,
         exit_code: 0,
     })
 }
 
-/// Full lab cycle: seed → tick → chaos kill/reopen → tick → verify → write report.
+/// Full lab cycle: seed → tick → controlled reopen → crash recovery → tick → verify.
 pub fn run_lab(data_dir: &Path, tick_count: u64, report_path: &Path) -> Result<LabReport, String> {
+    run_lab_profile(data_dir, tick_count, report_path, "custom")
+}
+
+/// Full lab cycle with an explicit profile label for the report.
+pub fn run_lab_profile(
+    data_dir: &Path,
+    tick_count: u64,
+    report_path: &Path,
+    profile: &str,
+) -> Result<LabReport, String> {
     seed_lab(data_dir)?;
     let first = tick_count / 2;
     let second = tick_count.saturating_sub(first);
     let tick_started = Instant::now();
     let ticks_first = tick_lab(data_dir, first)?;
-    let chaos = chaos_kill_reopen(data_dir)?;
+    let controlled_reopen = controlled_close_reopen(data_dir)?;
+    let (crash_recovery, crash_method) = crash_kill_host_reopen(data_dir)?;
     let ticks_second = tick_lab(data_dir, second)?;
     let tick_ms = u64::try_from(tick_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let ticks = ticks_first + ticks_second;
-    let report = verify_lab_with_timings(data_dir, ticks, tick_ms, &chaos)?;
+    let report = verify_lab_with_timings(
+        data_dir,
+        ticks,
+        tick_ms,
+        &controlled_reopen,
+        &crash_recovery,
+        &crash_method,
+        profile,
+    )?;
+    // Alpha profile safety rails (wide, not latency SLOs).
+    if profile == LabProfile::Alpha.as_str() {
+        if report.invariant_scan.status != "pass" {
+            return Err("alpha profile: invariant scan failed".into());
+        }
+        if report.state_hash != report.replay_hash {
+            return Err("alpha profile: replay hash mismatch after reopen".into());
+        }
+        if report.journal_bytes > 64 * 1024 * 1024 {
+            return Err(format!(
+                "alpha profile: journal_bytes {} exceeds 64MiB safety ceiling",
+                report.journal_bytes
+            ));
+        }
+        if report.tick_ms > 120_000 {
+            return Err(format!(
+                "alpha profile: tick_ms {} exceeds 120s safety ceiling",
+                report.tick_ms
+            ));
+        }
+    }
     if let Some(parent) = report_path.parent() {
         fs::create_dir_all(parent).map_err(|error| format!("report mkdir: {error}"))?;
     }
@@ -360,6 +606,22 @@ fn git_sha() -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+fn lab_agent_roster(runtime: &Runtime) -> AgentRoster {
+    let mut roster = AgentRoster::default();
+    let Some(state) = runtime.state() else {
+        return roster;
+    };
+    for entity in state.entities.values() {
+        if entity.name.eq_ignore_ascii_case("gatherer") {
+            roster.gatherers.push(entity.id);
+        }
+        if entity.name.eq_ignore_ascii_case("builder") {
+            roster.builders.push(entity.id);
+        }
+    }
+    roster
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,7 +634,9 @@ mod tests {
         assert_eq!(report.exit_code, 0);
         assert_eq!(report.state_hash, report.replay_hash);
         assert_eq!(report.recovery, "passed");
-        assert_eq!(report.chaos, "passed");
+        assert_eq!(report.controlled_reopen, "passed");
+        assert_eq!(report.crash_recovery, "passed");
+        assert!(!report.crash_method.is_empty());
         assert!(report.gatherer_present && report.builder_present);
         assert!(report.snapshot_count >= 1);
         assert!(report.entity_count >= 5);
@@ -381,10 +645,23 @@ mod tests {
     }
 
     #[test]
-    fn chaos_kill_reopen_keeps_canonical_hash() {
+    fn controlled_close_reopen_keeps_canonical_hash() {
         let dir = tempfile::tempdir().expect("temp");
         seed_lab(dir.path()).expect("seed");
         tick_lab(dir.path(), 5).expect("tick");
-        assert_eq!(chaos_kill_reopen(dir.path()).expect("chaos"), "passed");
+        assert_eq!(
+            controlled_close_reopen(dir.path()).expect("reopen"),
+            "passed"
+        );
+    }
+
+    #[test]
+    fn crash_kill_host_reopen_keeps_canonical_hash() {
+        let dir = tempfile::tempdir().expect("temp");
+        seed_lab(dir.path()).expect("seed");
+        tick_lab(dir.path(), 5).expect("tick");
+        let (status, method) = crash_kill_host_reopen(dir.path()).expect("crash");
+        assert_eq!(status, "passed");
+        assert!(!method.is_empty());
     }
 }

@@ -37,10 +37,14 @@ docs/invariants/registry.toml  # Reality Invariant Registry (M18)
 
 ## Como instalar
 
+O arquivo `rust-toolchain.toml` fixa o MSRV do workspace (`1.85.1`). Com rustup, o clone já seleciona essa toolchain (inclui `rustfmt` e `clippy` via components).
+
 ```bash
-rustup toolchain install stable
-rustup component add rustfmt clippy
+rustup show
+# se necessário: rustup toolchain install 1.85.1 --profile minimal -c rustfmt -c clippy
 ```
+
+MSRV declarado em `Cargo.toml`: `rust-version = "1.85"`.
 
 ## Como executar localmente
 
@@ -67,19 +71,21 @@ No boot o host garante pelo menos 2 Trees colhíveis (`FOREST_TREE_TARGET`), Cre
 
 Com `NEXUS_AGENTS=1` (padrão), Controllers determinísticos no host propõem Actions para `gatherer`/`builder` (`initiated_by: None`). Se um Player humano controla o body, o agent pula essa Entity. AI **nunca** roda dentro do Living World — só Clients externos atrás de flags (default off).
 
-Variável `NEXUS_BIND` controla o endereço do host (padrão `127.0.0.1:7420`).
+Variável `NEXUS_BIND` controla o endereço do host (padrão `127.0.0.1:7420`). Bind fora de loopback exige `NEXUS_ALLOW_INSECURE_REMOTE=1` e emite aviso — não é perímetro de produção.
+
+Limites locais: `NEXUS_MAX_SESSIONS` (padrão 32), `NEXUS_MAX_FRAME_BYTES` (padrão 65536).
 
 ## Como rodar testes
 
 ```bash
-cargo test --workspace
+cargo test --workspace --locked
 ```
 
 ## Como rodar lint
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings
 ./scripts/check-docs.sh
 ```
 
@@ -102,7 +108,7 @@ cargo run -p nexus-testing --bin nexus-lwt -- run --count 80
 # report: $NEXUS_LWT_REPORT (default target/living-world-test/lab-report.json)
 ```
 
-Comandos: `seed`, `tick [--count N]`, `verify`, `run`. O `run` faz seed → ticks → chaos kill/reopen → ticks → verify. Seed inclui Trees extras, Creature, `trader`/`laborer-*`, gatherer/builder. O report traz `entity_count`, `schedule_count`, `journal_bytes`, `tick_ms`/`verify_ms`, `chaos`, `recovery`.
+Comandos: `seed`, `tick [--count N]`, `verify`, `run [--profile smoke|alpha|soak]`. O `run` faz seed → ticks → controlled close/reopen → crash kill do host → ticks → verify. Perfis: `smoke` (50, PR), `alpha` (≥1000, release), `soak` (longo). Seed inclui Trees extras, Creature, `trader`/`laborer-*`, gatherer/builder. O report traz `profile`, `entity_count`, `schedule_count`, `journal_bytes`, `tick_ms`/`verify_ms`, `controlled_reopen`, `crash_recovery`, `crash_method`, `recovery`.
 
 M21 (partitioning) permanece bloqueado: sem bottleneck medido, fencing, nem failover de writer.
 

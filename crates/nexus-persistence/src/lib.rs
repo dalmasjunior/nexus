@@ -56,6 +56,7 @@ mod tests {
                     event_ids: vec![EventId::new(1)],
                 }],
                 expected_stream_revision: Some(0),
+                client_action: None,
             })
             .expect("append");
         assert_eq!(committed[0].commit_position, 1);
@@ -77,6 +78,7 @@ mod tests {
                 events: vec![sample_event(1, 1)],
                 action_outcomes: vec![],
                 expected_stream_revision: Some(0),
+                client_action: None,
             })
             .expect("first");
         let err = journal
@@ -84,6 +86,7 @@ mod tests {
                 events: vec![sample_event(2, 1)],
                 action_outcomes: vec![],
                 expected_stream_revision: Some(1),
+                client_action: None,
             })
             .expect_err("duplicate event id");
         assert!(err.to_string().contains("duplicate event id"));
@@ -98,6 +101,7 @@ mod tests {
                 events: vec![sample_event(1, 1)],
                 action_outcomes: vec![],
                 expected_stream_revision: Some(0),
+                client_action: None,
             })
             .expect("first");
         let err = journal
@@ -105,6 +109,7 @@ mod tests {
                 events: vec![sample_event(2, 2)],
                 action_outcomes: vec![],
                 expected_stream_revision: Some(0),
+                client_action: None,
             })
             .expect_err("stale");
         assert!(matches!(err, nexus_core::NexusError::Conflict(_)));
@@ -121,6 +126,7 @@ mod tests {
                 events: vec![sample_event(1, 1), second],
                 action_outcomes: vec![],
                 expected_stream_revision: Some(0),
+                client_action: None,
             })
             .expect_err("batch");
         assert!(err.to_string().contains("stream revision"));
@@ -147,6 +153,7 @@ mod tests {
                         event_ids: vec![EventId::new(1)],
                     }],
                     expected_stream_revision: Some(0),
+                    client_action: None,
                 })
                 .expect("append");
         }

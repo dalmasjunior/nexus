@@ -18,6 +18,10 @@ tests = [
   "nexus-testing::tests::workspace_boundaries::world_identity_is_stable_across_duplicate_action",
   "nexus-runtime::tests::create_world_and_entity_through_actions",
 ]
+evidence = [
+  "EVID-ID-001-world-stable",
+  "EVID-ID-001-create-world",
+]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
 exceptions = []
@@ -36,6 +40,9 @@ enforcement = ["nexus-runtime entity id allocator", "Reducer EntityCreated uniqu
 tests = [
   "nexus-testing::tests::workspace_boundaries::entity_identity_is_unique_and_historically_referenceable",
 ]
+evidence = [
+  "EVID-ID-002-entity-unique",
+]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
 exceptions = []
@@ -49,11 +56,15 @@ scope = "foundational"
 rationale = "History is append-only; mutation of committed facts breaks Reality."
 owner = "persistence"
 twelve_law = "Events are history"
-docs = ["docs/012_EVENT_MODEL.md", "docs/014_PERSISTENCE.md"]
+docs = ["docs/012_EVENTS.md", "docs/014_PERSISTENCE.md"]
 enforcement = ["SqliteEventJournal append-only", "duplicate EventId rejection"]
 tests = [
   "nexus-persistence::tests::duplicate_event_id_is_rejected",
   "nexus-persistence::tests::action_outcome_survives_reopen",
+]
+evidence = [
+  "EVID-EVENT-001-dup-id",
+  "EVID-EVENT-001-reopen",
 ]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
@@ -68,10 +79,13 @@ scope = "foundational"
 rationale = "Optimistic concurrency and ordered replay depend on monotonic Stream revisions."
 owner = "persistence"
 twelve_law = "Events are history"
-docs = ["docs/012_EVENT_MODEL.md", "docs/014_PERSISTENCE.md"]
+docs = ["docs/012_EVENTS.md", "docs/014_PERSISTENCE.md"]
 enforcement = ["EventJournal stale revision rejection", "commit position sequencing"]
 tests = [
   "nexus-persistence::tests::stale_revision_is_rejected",
+]
+evidence = [
+  "EVID-EVENT-002-stale-rev",
 ]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
@@ -92,6 +106,10 @@ tests = [
   "nexus-runtime::tests::durable_world_survives_restart_and_duplicate_action",
   "nexus-runtime::tests::duplicate_advance_does_not_reevaluate_schedules",
 ]
+evidence = [
+  "EVID-ACTION-001-durable-dup",
+  "EVID-ACTION-001-advance-dup",
+]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
 exceptions = []
@@ -110,6 +128,10 @@ enforcement = ["Runtime submit→commit path", "Reducer-only materialization"]
 tests = [
   "nexus-runtime::tests::create_world_and_entity_through_actions",
   "nexus-runtime::tests::valid_movement_updates_location_and_replays",
+]
+evidence = [
+  "EVID-STATE-001-create",
+  "EVID-STATE-001-move",
 ]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
@@ -131,6 +153,11 @@ tests = [
   "nexus-runtime::tests::durable_world_survives_restart_and_duplicate_action",
   "nexus-runtime::tests::market_offer_and_debt_survive_restart",
 ]
+evidence = [
+  "EVID-REPLAY-001-snapshot-tail",
+  "EVID-REPLAY-001-restart",
+  "EVID-REPLAY-001-market",
+]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
 exceptions = []
@@ -151,6 +178,11 @@ tests = [
   "nexus-runtime::tests::cancel_schedule_marks_durable_status_and_skips_maturation",
   "nexus-testing::tests::workspace_boundaries::world_time_matures_sapling_without_client_actions",
 ]
+evidence = [
+  "EVID-TIME-001-sapling",
+  "EVID-TIME-001-cancel",
+  "EVID-TIME-001-boundary",
+]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
 exceptions = []
@@ -164,11 +196,15 @@ scope = "foundational"
 rationale = "Wire protocol exposes Actions and Lens only; EventJournal stays host-side."
 owner = "host"
 twelve_law = "Authority is absolute"
-docs = ["docs/013_NETWORK_PROTOCOL.md", "docs/016_CLIENT_AND_OBSERVER_MODEL.md"]
+docs = ["docs/013_NETWORK_PROTOCOL.md", "docs/016_CLIENTS.md"]
 enforcement = ["living-world TCP protocol surface", "nexus-cli has no Runtime dependency"]
 tests = [
   "living-world::tests::client_connects_to_world::client_can_look_move_reconnect_and_resolve_action",
   "living-world::tests::client_connects_to_world::player_control_survives_reconnect_and_revoke_blocks_move",
+]
+evidence = [
+  "EVID-CLIENT-001-protocol",
+  "EVID-CLIENT-001-control",
 ]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
@@ -189,6 +225,11 @@ tests = [
   "nexus-runtime::tests::sapling_matures_when_time_advances_without_client",
   "living-world::agent_controller::tests::horizon_iv_autonomy_without_players",
   "nexus-runtime::tests::horizon_iii_completion_gate_survives_absence",
+]
+evidence = [
+  "EVID-WORLD-001-sapling",
+  "EVID-WORLD-001-agents",
+  "EVID-WORLD-001-horizon-iii",
 ]
 runtime_assertions = ["none_yet"]
 severity = "blocking"

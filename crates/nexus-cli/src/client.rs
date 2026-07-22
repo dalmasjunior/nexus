@@ -1,18 +1,36 @@
 //! Network Client session for the Nexus observer protocol.
 
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use nexus_protocol::{
     ActionOutcome, ClientAction, ClientMessage, PROTOCOL_VERSION, QueryResultBody, ServerMessage,
-    decode_line, encode_line,
+    SessionCredential, SessionRole, decode_line, encode_line,
 };
+use serde::{Deserialize, Serialize};
 
 /// How long the Client waits for a timed Process to settle via World Time.
 const TIMED_PROCESS_WAIT: Duration = Duration::from_secs(12);
 const TIMED_PROCESS_POLL: Duration = Duration::from_millis(250);
+
+/// Local durable resume credential (never commit this file).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StoredCredential {
+    /// Host address this credential was minted against.
+    pub host: String,
+    /// Session role.
+    pub role: String,
+    /// Subject id (Player id for players).
+    pub subject_id: u64,
+    /// Observer id.
+    pub observer_id: u64,
+    /// Resume token (secret).
+    pub token: String,
+}
 
 /// Connected Client session against an authoritative World host.
 pub struct ClientSession {
@@ -25,6 +43,9 @@ pub struct ClientSession {
     player_id: Option<u64>,
     last_revision: u64,
     last_projection: Option<String>,
+    credential_path: PathBuf,
+    host: String,
+    resumed: bool,
 }
 
 impl ClientSession {
@@ -32,6 +53,7 @@ impl ClientSession {
     pub fn connect(address: &str) -> std::io::Result<Self> {
         let stream = TcpStream::connect(address)?;
         let writer = stream.try_clone()?;
+        let credential_path = credential_file_path();
         Ok(Self {
             reader: BufReader::new(stream),
             writer,
@@ -42,20 +64,43 @@ impl ClientSession {
             player_id: None,
             last_revision: 0,
             last_projection: None,
+            credential_path,
+            host: address.to_owned(),
+            resumed: false,
         })
     }
 
-    /// Performs Hello + SessionOpen and stores the initial projection.
+    /// Performs Hello + SessionOpen (new or resume from local credential file).
     pub fn handshake(&mut self, client_name: &str) -> std::io::Result<()> {
-        self.handshake_resume(client_name, None, None)
+        let credential = match load_credential(&self.credential_path)? {
+            Some(stored) if stored.host == self.host && stored.role == "player" => {
+                self.resumed = true;
+                SessionCredential::Resume {
+                    subject_id: stored.subject_id,
+                    observer_id: Some(stored.observer_id),
+                    token: stored.token,
+                }
+            }
+            Some(_) => {
+                return Err(std::io::Error::other(format!(
+                    "credential file {} is corrupt or for another host/role; move it aside and reconnect",
+                    self.credential_path.display()
+                )));
+            }
+            None => {
+                self.resumed = false;
+                SessionCredential::New
+            }
+        };
+        self.handshake_with(client_name, SessionRole::Player, credential)
     }
 
-    /// Handshake that may resume durable Observer and Player identities.
-    pub fn handshake_resume(
+    /// Handshake with an explicit credential (tests / advanced Clients).
+    pub fn handshake_with(
         &mut self,
         client_name: &str,
-        observer_id: Option<u64>,
-        player_id: Option<u64>,
+        role: SessionRole,
+        credential: SessionCredential,
     ) -> std::io::Result<()> {
         self.send(&ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
@@ -74,17 +119,35 @@ impl ClientSession {
 
         self.send(&ClientMessage::SessionOpen {
             client_name: client_name.into(),
-            observer_id,
-            player_id,
+            role,
+            credential,
         })?;
         match self.recv()? {
             ServerMessage::SessionOpened {
                 observer_id: assigned_observer,
                 player_id: assigned_player,
+                resume_token,
                 ..
             } => {
-                self.observer_id = Some(assigned_observer);
-                self.player_id = Some(assigned_player);
+                self.observer_id.replace(assigned_observer);
+                self.player_id = assigned_player;
+                if let Some(token) = resume_token {
+                    let Some(player_id) = assigned_player else {
+                        return Err(std::io::Error::other(
+                            "player session opened without player_id",
+                        ));
+                    };
+                    save_credential(
+                        &self.credential_path,
+                        &StoredCredential {
+                            host: self.host.clone(),
+                            role: "player".into(),
+                            subject_id: player_id,
+                            observer_id: assigned_observer,
+                            token,
+                        },
+                    )?;
+                }
             }
             ServerMessage::Error { message } => {
                 return Err(std::io::Error::other(message));
@@ -110,6 +173,23 @@ impl ClientSession {
     #[must_use]
     pub const fn player_id(&self) -> Option<u64> {
         self.player_id
+    }
+
+    /// Prints identity without the resume token.
+    pub fn whoami(&self) -> String {
+        format!(
+            "host={} player_id={:?} observer_id={:?} credential_file={}",
+            self.host,
+            self.player_id,
+            self.observer_id,
+            self.credential_path.display()
+        )
+    }
+
+    /// Whether this Session resumed from a local credential file.
+    #[must_use]
+    pub const fn resumed(&self) -> bool {
+        self.resumed
     }
 
     /// Returns the latest projection text.
@@ -446,4 +526,43 @@ fn process_section_contains(text: &str, marker: &str) -> bool {
         }
     }
     false
+}
+
+fn credential_file_path() -> PathBuf {
+    std::env::var_os("NEXUS_CREDENTIAL_FILE")
+        .map_or_else(|| PathBuf::from(".nexus/credentials.json"), PathBuf::from)
+}
+
+fn load_credential(path: &Path) -> std::io::Result<Option<StoredCredential>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(path)?;
+    let parsed: StoredCredential = serde_json::from_str(&raw).map_err(|error| {
+        std::io::Error::other(format!(
+            "credential file {} is corrupt ({error}); move it aside and reconnect — refusing to mint a silent new identity",
+            path.display()
+        ))
+    })?;
+    if parsed.token.is_empty() || parsed.subject_id == 0 || parsed.observer_id == 0 {
+        return Err(std::io::Error::other(format!(
+            "credential file {} is corrupt; move it aside and reconnect",
+            path.display()
+        )));
+    }
+    Ok(Some(parsed))
+}
+
+fn save_credential(path: &Path, credential: &StoredCredential) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let raw = serde_json::to_string_pretty(credential).map_err(std::io::Error::other)?;
+    fs::write(path, raw)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }

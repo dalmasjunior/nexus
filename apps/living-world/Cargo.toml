@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[lib]
+name = "living_world"
+path = "src/lib.rs"
+
 [[bin]]
 name = "living-world"
 path = "src/main.rs"
@@ -16,6 +20,10 @@ nexus-core.workspace = true
 nexus-domain.workspace = true
 nexus-protocol.workspace = true
 nexus-runtime.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

@@ -29,6 +29,6 @@ mod tests {
     #[test]
     fn crate_identity_is_stable() {
         assert_eq!(CRATE_NAME, "nexus-core");
-        assert!(!CRATE_VERSION.is_empty());
+        assert_eq!(CRATE_VERSION, env!("CARGO_PKG_VERSION"));
     }
 }

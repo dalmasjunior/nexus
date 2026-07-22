@@ -4,14 +4,15 @@
 //!   nexus-lwt seed
 //!   nexus-lwt tick [--count N]
 //!   nexus-lwt verify
-//!   nexus-lwt run [--count N]
+//!   nexus-lwt run [--profile smoke|alpha|soak] [--count N]
 
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use nexus_testing::living_world_test::{
-    DEFAULT_TICK_COUNT, data_dir_from_env, run_lab, seed_lab, tick_lab, verify_lab,
+    DEFAULT_TICK_COUNT, LabProfile, data_dir_from_env, run_lab_profile, seed_lab, tick_lab,
+    verify_lab,
 };
 
 fn main() -> ExitCode {
@@ -51,15 +52,17 @@ fn main() -> ExitCode {
             Err(error) => fail(&error),
         },
         "run" => {
-            let count = parse_count(&args).unwrap_or(DEFAULT_TICK_COUNT);
+            let profile = parse_profile(&args).unwrap_or(LabProfile::Smoke);
+            let count = parse_count(&args).unwrap_or_else(|| profile.tick_count());
             let report_path = env::var("NEXUS_LWT_REPORT").map_or_else(
                 |_| PathBuf::from("target/living-world-test/lab-report.json"),
                 PathBuf::from,
             );
-            match run_lab(&data_dir, count, &report_path) {
+            match run_lab_profile(&data_dir, count, &report_path, profile.as_str()) {
                 Ok(report) => {
                     println!(
-                        "lab run ok ticks={} events={} report={}",
+                        "lab run ok profile={} ticks={} events={} report={}",
+                        report.profile,
                         report.ticks_advanced,
                         report.event_count,
                         report_path.display()
@@ -94,6 +97,19 @@ fn parse_count(args: &[String]) -> Option<u64> {
     None
 }
 
+fn parse_profile(args: &[String]) -> Option<LabProfile> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--profile" {
+            return LabProfile::parse(iter.next()?);
+        }
+        if let Some(value) = arg.strip_prefix("--profile=") {
+            return LabProfile::parse(value);
+        }
+    }
+    None
+}
+
 fn print_usage() {
     eprintln!(
         "nexus-lwt — Living World Test laboratory\n\
@@ -102,7 +118,9 @@ fn print_usage() {
            seed              bootstrap durable lab World\n\
            tick [--count N]  advance World Time + agents (default {DEFAULT_TICK_COUNT})\n\
            verify            replay / snapshot / recovery / invariant scan\n\
-           run [--count N]   seed → tick → chaos reopen → tick → verify → report\n\
+           run [--profile smoke|alpha|soak] [--count N]\n\
+                             seed → tick → controlled reopen → crash kill → tick → verify\n\
+                             profiles: smoke=50 (PR), alpha=1000 (release), soak=5000\n\
          \n\
          Env:\n\
            NEXUS_LWT_DATA_DIR   lab data dir (default data/living-world-test)\n\

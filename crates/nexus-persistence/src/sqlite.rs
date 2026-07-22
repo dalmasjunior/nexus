@@ -10,7 +10,10 @@ use nexus_core::{
 use nexus_domain::{
     DurableSchedule, Lens, ScheduleKind, ScheduleStatus, SnapshotRecord, SnapshotScope, WorldState,
 };
-use nexus_events::{AppendBatch, DomainEvent, EventJournal, EventRecord, PersistedActionOutcome};
+use nexus_events::{
+    AppendBatch, ClientActionBinding, DomainEvent, EventJournal, EventRecord,
+    PersistedActionOutcome,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -48,6 +51,7 @@ pub enum StoredActionOutcome {
 
 impl SqliteEventJournal {
     /// Opens or creates a journal at `path`.
+    #[allow(clippy::too_many_lines)]
     pub fn open(path: impl AsRef<Path>) -> NexusResult<Self> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
@@ -127,6 +131,28 @@ impl SqliteEventJournal {
                 outcome_json TEXT NOT NULL,
                 PRIMARY KEY (observer_id, client_action_id)
             );
+            CREATE TABLE IF NOT EXISTS session_credentials (
+                credential_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                role TEXT NOT NULL,
+                subject_id INTEGER NOT NULL,
+                observer_id INTEGER,
+                token_hash BLOB NOT NULL UNIQUE,
+                created_at_ms INTEGER NOT NULL,
+                revoked_at_ms INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_session_credentials_subject
+                ON session_credentials (role, subject_id, revoked_at_ms);
+            CREATE TABLE IF NOT EXISTS client_action_outcomes (
+                player_id INTEGER NOT NULL,
+                client_action_id INTEGER NOT NULL,
+                observer_id INTEGER NOT NULL,
+                payload_hash BLOB NOT NULL,
+                internal_action_id INTEGER,
+                outcome_json TEXT NOT NULL,
+                PRIMARY KEY (player_id, client_action_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_client_action_observer
+                ON client_action_outcomes (observer_id, client_action_id);
             ",
         )
         .map_err(|error| NexusError::Persistence(format!("migrate sqlite: {error}")))?;
@@ -343,6 +369,99 @@ impl SqliteEventJournal {
         let outcome = serde_json::from_str(&outcome_json)
             .map_err(|error| NexusError::Persistence(format!("decode outcome: {error}")))?;
         Ok(Some(outcome))
+    }
+
+    /// Stores a session credential hash (never the raw token).
+    pub fn create_credential(
+        &mut self,
+        role: &str,
+        subject_id: u64,
+        observer_id: Option<u64>,
+        token_hash: &[u8],
+    ) -> NexusResult<u64> {
+        if token_hash.len() != 32 {
+            return Err(NexusError::InvalidRequest("token hash must be 32 bytes"));
+        }
+        // Revoke any prior active credential for the same subject/role.
+        self.conn
+            .execute(
+                "
+                UPDATE session_credentials
+                SET revoked_at_ms = ?1
+                WHERE role = ?2 AND subject_id = ?3 AND revoked_at_ms IS NULL
+                ",
+                params![now_ms(), role, subject_id],
+            )
+            .map_err(|error| {
+                NexusError::Persistence(format!("revoke prior credential: {error}"))
+            })?;
+        self.conn
+            .execute(
+                "
+                INSERT INTO session_credentials (
+                    role, subject_id, observer_id, token_hash, created_at_ms, revoked_at_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, NULL)
+                ",
+                params![role, subject_id, observer_id, token_hash, now_ms()],
+            )
+            .map_err(|error| NexusError::Persistence(format!("create credential: {error}")))?;
+        Ok(u64::try_from(self.conn.last_insert_rowid()).unwrap_or(0))
+    }
+
+    /// Verifies a credential hash for an active (non-revoked) row.
+    ///
+    /// Compares digests in constant time. Returns false for any mismatch,
+    /// unknown subject, or revoked credential (no existence oracle to callers).
+    /// When `observer_id` is `Some`, the stored observer must match.
+    pub fn verify_credential(
+        &self,
+        role: &str,
+        subject_id: u64,
+        observer_id: Option<u64>,
+        token_hash: &[u8],
+    ) -> NexusResult<bool> {
+        if token_hash.len() != 32 {
+            return Ok(false);
+        }
+        let row: Option<(Vec<u8>, Option<u64>)> = self
+            .conn
+            .query_row(
+                "
+                SELECT token_hash, observer_id
+                FROM session_credentials
+                WHERE role = ?1 AND subject_id = ?2 AND revoked_at_ms IS NULL
+                ORDER BY credential_id DESC
+                LIMIT 1
+                ",
+                params![role, subject_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| NexusError::Persistence(format!("verify credential: {error}")))?;
+        let Some((stored_hash, stored_observer)) = row else {
+            return Ok(false);
+        };
+        if let Some(expected_observer) = observer_id {
+            if stored_observer != Some(expected_observer) {
+                return Ok(false);
+            }
+        }
+        Ok(constant_time_eq(&stored_hash, token_hash))
+    }
+
+    /// Revokes all active credentials for a subject/role.
+    pub fn revoke_credential(&mut self, role: &str, subject_id: u64) -> NexusResult<()> {
+        self.conn
+            .execute(
+                "
+                UPDATE session_credentials
+                SET revoked_at_ms = ?1
+                WHERE role = ?2 AND subject_id = ?3 AND revoked_at_ms IS NULL
+                ",
+                params![now_ms(), role, subject_id],
+            )
+            .map_err(|error| NexusError::Persistence(format!("revoke credential: {error}")))?;
+        Ok(())
     }
 
     fn schedules_by_status(
@@ -1024,6 +1143,103 @@ impl SqliteEventJournal {
         .map_err(|error| NexusError::Persistence(format!("insert action outcome: {error}")))?;
         Ok(())
     }
+
+    fn insert_client_action(
+        tx: &Transaction<'_>,
+        binding: &ClientActionBinding,
+    ) -> NexusResult<()> {
+        tx.execute(
+            "
+            INSERT INTO client_action_outcomes (
+                player_id, client_action_id, observer_id, payload_hash,
+                internal_action_id, outcome_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ",
+            params![
+                binding.player_id,
+                binding.client_action_id,
+                binding.observer_id,
+                binding.payload_hash.as_slice(),
+                binding.internal_action_id,
+                binding.outcome_json,
+            ],
+        )
+        .map_err(|error| {
+            NexusError::Persistence(format!("insert client action outcome: {error}"))
+        })?;
+        Ok(())
+    }
+
+    /// Looks up a Client Action outcome by Player + client Action id.
+    pub fn client_action_outcome(
+        &self,
+        player_id: u64,
+        client_action_id: u64,
+    ) -> NexusResult<Option<(Vec<u8>, StoredActionOutcome)>> {
+        let row: Option<(Vec<u8>, String)> = self
+            .conn
+            .query_row(
+                "
+                SELECT payload_hash, outcome_json
+                FROM client_action_outcomes
+                WHERE player_id = ?1 AND client_action_id = ?2
+                ",
+                params![player_id, client_action_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| NexusError::Persistence(format!("client action outcome: {error}")))?;
+        let Some((hash, outcome_json)) = row else {
+            return Ok(None);
+        };
+        let outcome = serde_json::from_str(&outcome_json)
+            .map_err(|error| NexusError::Persistence(format!("decode client outcome: {error}")))?;
+        Ok(Some((hash, outcome)))
+    }
+
+    /// Looks up by Observer + client Action id (lost-response resolve).
+    pub fn client_action_outcome_by_observer(
+        &self,
+        observer_id: ObserverId,
+        client_action_id: u64,
+    ) -> NexusResult<Option<StoredActionOutcome>> {
+        let row: Option<String> = self
+            .conn
+            .query_row(
+                "
+                SELECT outcome_json
+                FROM client_action_outcomes
+                WHERE observer_id = ?1 AND client_action_id = ?2
+                ",
+                params![observer_id.get(), client_action_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| {
+                NexusError::Persistence(format!("client action by observer: {error}"))
+            })?;
+        let Some(outcome_json) = row else {
+            // Fall back to legacy observer_actions for journals minted before M1.3.
+            return self.observer_action_outcome(observer_id, client_action_id);
+        };
+        let outcome = serde_json::from_str(&outcome_json)
+            .map_err(|error| NexusError::Persistence(format!("decode client outcome: {error}")))?;
+        Ok(Some(outcome))
+    }
+
+    /// Persists a Client Action outcome without Events (rejection path).
+    pub fn persist_client_action_outcome(
+        &mut self,
+        binding: &ClientActionBinding,
+    ) -> NexusResult<()> {
+        let tx = self.conn.transaction().map_err(|error| {
+            NexusError::Persistence(format!("begin client outcome tx: {error}"))
+        })?;
+        Self::insert_client_action(&tx, binding)?;
+        tx.commit()
+            .map_err(|error| NexusError::Persistence(format!("commit client outcome: {error}")))?;
+        Ok(())
+    }
 }
 
 impl EventJournal for SqliteEventJournal {
@@ -1075,6 +1291,10 @@ impl EventJournal for SqliteEventJournal {
 
         for outcome in &batch.action_outcomes {
             Self::insert_outcome(&tx, outcome)?;
+        }
+
+        if let Some(client) = &batch.client_action {
+            Self::insert_client_action(&tx, client)?;
         }
 
         tx.commit()
@@ -1240,4 +1460,15 @@ fn now_ms() -> u64 {
         .map_or(0, |duration| {
             u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
 }

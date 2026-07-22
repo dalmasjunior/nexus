@@ -1,0 +1,16 @@
+.git
+.gitignore
+target
+data
+**/.nexus
+**/*.sqlite
+**/*.sqlite-*
+.env
+.env.*
+*.pem
+*.key
+NEXUS_ROADMAP_PUBLIC_ALPHA.md
+docs/assets/*.gif
+**/proptest-regressions
+agent-transcripts
+.cursor

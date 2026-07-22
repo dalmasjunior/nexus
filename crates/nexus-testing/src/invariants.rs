@@ -3,7 +3,7 @@
 //! Loads the machine-readable registry from `docs/invariants/registry.toml`
 //! and validates completeness for local-workspace certification.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -25,6 +25,19 @@ pub const FOUNDATIONAL_INVARIANT_IDS: &[&str] = &[
 
 /// Allowed certification status values.
 pub const CERTIFICATION_STATUSES: &[&str] = &["certified", "partial", "untested", "waived"];
+
+/// Allowed owners for registry entries.
+pub const KNOWN_OWNERS: &[&str] = &[
+    "runtime",
+    "persistence",
+    "host",
+    "protocol",
+    "domain",
+    "testing",
+];
+
+/// Allowed severity values.
+pub const KNOWN_SEVERITIES: &[&str] = &["blocking", "advisory"];
 
 /// Top-level registry document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,8 +69,11 @@ pub struct InvariantEntry {
     pub docs: Vec<String>,
     /// Enforcement locations (code or process).
     pub enforcement: Vec<String>,
-    /// Automated verification references (test paths).
+    /// Automated verification references (test paths; human-oriented).
     pub tests: Vec<String>,
+    /// Stable evidence IDs bound to the compiled catalog.
+    #[serde(default)]
+    pub evidence: Vec<String>,
     /// Runtime assertion strategy labels.
     pub runtime_assertions: Vec<String>,
     /// Severity classification.
@@ -144,6 +160,13 @@ impl InvariantRegistry {
             }
             if entry.owner.trim().is_empty() {
                 messages.push(format!("{}: owner empty", entry.id));
+            } else if !KNOWN_OWNERS.contains(&entry.owner.as_str()) {
+                messages.push(format!(
+                    "{}: unknown owner '{}' (expected one of {})",
+                    entry.id,
+                    entry.owner,
+                    KNOWN_OWNERS.join(", ")
+                ));
             }
             if entry.twelve_law.trim().is_empty() {
                 messages.push(format!("{}: twelve_law empty", entry.id));
@@ -157,11 +180,21 @@ impl InvariantRegistry {
             if entry.tests.is_empty() {
                 messages.push(format!("{}: tests empty (need >= 1)", entry.id));
             }
+            if entry.evidence.is_empty() {
+                messages.push(format!("{}: evidence empty (need >= 1)", entry.id));
+            }
             if entry.runtime_assertions.is_empty() {
                 messages.push(format!("{}: runtime_assertions empty", entry.id));
             }
             if entry.severity.trim().is_empty() {
                 messages.push(format!("{}: severity empty", entry.id));
+            } else if !KNOWN_SEVERITIES.contains(&entry.severity.as_str()) {
+                messages.push(format!(
+                    "{}: unknown severity '{}' (expected one of {})",
+                    entry.id,
+                    entry.severity,
+                    KNOWN_SEVERITIES.join(", ")
+                ));
             }
             if entry.version == 0 {
                 messages.push(format!("{}: version must be >= 1", entry.id));
@@ -190,6 +223,92 @@ impl InvariantRegistry {
         } else {
             Err(RegistryValidationError { messages })
         }
+    }
+
+    /// Validates documentation paths exist under `workspace_root`.
+    pub fn validate_docs_exist(
+        &self,
+        workspace_root: impl AsRef<Path>,
+    ) -> Result<(), RegistryValidationError> {
+        let root = workspace_root.as_ref();
+        let mut messages = Vec::new();
+        for entry in &self.invariant {
+            for doc in &entry.docs {
+                let path = root.join(doc);
+                if !path.is_file() {
+                    messages.push(format!(
+                        "{}: missing doc path '{}' (resolved {})",
+                        entry.id,
+                        doc,
+                        path.display()
+                    ));
+                }
+            }
+        }
+        if messages.is_empty() {
+            Ok(())
+        } else {
+            Err(RegistryValidationError { messages })
+        }
+    }
+
+    /// Ensures blocking invariants that are `partial`/`untested` have an invariant waiver.
+    pub fn validate_blocking_waivers(
+        &self,
+        waived_invariant_ids: &BTreeSet<String>,
+    ) -> Result<(), RegistryValidationError> {
+        let mut messages = Vec::new();
+        for entry in &self.invariant {
+            if entry.severity != "blocking" {
+                continue;
+            }
+            if !matches!(entry.certification_status.as_str(), "partial" | "untested") {
+                continue;
+            }
+            if !waived_invariant_ids.contains(&entry.id) {
+                messages.push(format!(
+                    "{}: blocking {} requires an invariant waiver",
+                    entry.id, entry.certification_status
+                ));
+            }
+        }
+        if messages.is_empty() {
+            Ok(())
+        } else {
+            Err(RegistryValidationError { messages })
+        }
+    }
+
+    /// Loads registry and validates docs + waivers against the workspace tree.
+    pub fn load_and_validate_workspace(workspace_root: impl AsRef<Path>) -> Result<Self, String> {
+        let root = workspace_root.as_ref();
+        let registry = Self::load_path(root.join("docs/invariants/registry.toml"))?;
+        registry
+            .validate_docs_exist(root)
+            .map_err(|error| error.to_string())?;
+        let waivers = crate::waivers::WaiverRegistry::load_path(
+            root.join("docs/certification/waivers.toml"),
+        )?;
+        let waived: BTreeSet<String> = waivers
+            .waiver
+            .iter()
+            .filter(|entry| entry.kind == "invariant")
+            .map(|entry| entry.target.clone())
+            .collect();
+        registry
+            .validate_blocking_waivers(&waived)
+            .map_err(|error| error.to_string())?;
+        crate::evidence::validate_evidence_bindings(&registry.evidence_map())?;
+        Ok(registry)
+    }
+
+    /// Returns invariant id → evidence id list in registry order.
+    #[must_use]
+    pub fn evidence_map(&self) -> BTreeMap<String, Vec<String>> {
+        self.invariant
+            .iter()
+            .map(|entry| (entry.id.clone(), entry.evidence.clone()))
+            .collect()
     }
 
     /// Returns invariant id → certification_status pairs in registry order.
@@ -246,6 +365,7 @@ twelve_law = "x"
 docs = ["docs/019_ROADMAP.md"]
 enforcement = ["x"]
 tests = []
+evidence = ["EVID-FIXTURE"]
 runtime_assertions = ["none_yet"]
 severity = "blocking"
 exceptions = []
@@ -254,5 +374,133 @@ certification_status = "certified"
 "#;
         let error = InvariantRegistry::parse_toml(broken).expect_err("must fail");
         assert!(error.contains("tests empty") || error.contains("missing foundational"));
+    }
+
+    #[test]
+    fn registry_rejects_unknown_owner() {
+        let broken = minimal_registry_with(r#"owner = "not-a-real-owner""#);
+        let error = InvariantRegistry::parse_toml(&broken).expect_err("must fail");
+        assert!(error.contains("unknown owner"), "{error}");
+    }
+
+    #[test]
+    fn registry_rejects_duplicate_id() {
+        let mut text = minimal_foundational_stub();
+        text.push_str(
+            r#"
+
+[[invariant]]
+id = "NEXUS-INV-ID-001"
+statement = "dup"
+scope = "foundational"
+rationale = "x"
+owner = "runtime"
+twelve_law = "x"
+docs = ["docs/019_ROADMAP.md"]
+enforcement = ["x"]
+tests = ["t"]
+evidence = ["EVID-FIXTURE"]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+"#,
+        );
+        let error = InvariantRegistry::parse_toml(&text).expect_err("must fail");
+        assert!(error.contains("duplicate invariant id"), "{error}");
+    }
+
+    #[test]
+    fn registry_rejects_missing_doc_path() {
+        let registry = InvariantRegistry::load_default().expect("load");
+        let mut broken = registry.clone();
+        broken.invariant[0].docs = vec!["docs/DOES_NOT_EXIST.md".into()];
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let error = broken
+            .validate_docs_exist(&root)
+            .expect_err("missing doc must fail");
+        assert!(error.to_string().contains("missing doc path"), "{}", error);
+        assert!(
+            error.to_string().contains(&broken.invariant[0].id),
+            "{}",
+            error
+        );
+    }
+
+    #[test]
+    fn registry_requires_waiver_for_blocking_untested() {
+        let registry = InvariantRegistry::load_default().expect("load");
+        let mut broken = registry;
+        broken.invariant[0].certification_status = "untested".into();
+        let error = broken
+            .validate_blocking_waivers(&BTreeSet::new())
+            .expect_err("must require waiver");
+        assert!(error.to_string().contains("requires an invariant waiver"));
+    }
+
+    #[test]
+    fn workspace_registry_docs_exist() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        InvariantRegistry::load_and_validate_workspace(&root).expect("workspace registry valid");
+    }
+
+    fn minimal_registry_with(owner_line: &str) -> String {
+        format!(
+            r#"
+schema_version = 1
+certification_scope = "local-workspace"
+
+[[invariant]]
+id = "NEXUS-INV-ID-001"
+statement = "x"
+scope = "foundational"
+rationale = "x"
+{owner_line}
+twelve_law = "x"
+docs = ["docs/019_ROADMAP.md"]
+enforcement = ["x"]
+tests = ["t"]
+evidence = ["EVID-FIXTURE"]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+"#
+        )
+    }
+
+    fn minimal_foundational_stub() -> String {
+        let mut text = String::from(
+            r#"
+schema_version = 1
+certification_scope = "local-workspace"
+"#,
+        );
+        for id in FOUNDATIONAL_INVARIANT_IDS {
+            text.push_str(&format!(
+                r#"
+
+[[invariant]]
+id = "{id}"
+statement = "x"
+scope = "foundational"
+rationale = "x"
+owner = "runtime"
+twelve_law = "x"
+docs = ["docs/019_ROADMAP.md"]
+enforcement = ["x"]
+tests = ["t"]
+evidence = ["EVID-FIXTURE"]
+runtime_assertions = ["none_yet"]
+severity = "blocking"
+exceptions = []
+version = 1
+certification_status = "certified"
+"#
+            ));
+        }
+        text
     }
 }

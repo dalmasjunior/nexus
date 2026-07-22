@@ -50,10 +50,37 @@ fn handle_command(session: &mut ClientSession, command: &str) -> CommandOutcome 
 
     match verb.to_ascii_lowercase().as_str() {
         "help" | "?" => {
-            print_help();
+            if let Some(topic) = parts.next() {
+                print_help_topic(topic);
+            } else {
+                print_help();
+            }
             CommandOutcome::Continue
         }
-        "look" | "status" | "l" => {
+        "whoami" => {
+            println!("{}", session.whoami());
+            CommandOutcome::Continue
+        }
+        "status" => {
+            println!("{}", session.whoami());
+            println!(
+                "credential={}",
+                if session.resumed() { "resumed" } else { "new" }
+            );
+            match session.look() {
+                Ok(text) => println!("{text}"),
+                Err(error) => println!("status look failed: {error}"),
+            }
+            CommandOutcome::Continue
+        }
+        "map" => {
+            match session.look() {
+                Ok(text) => print_map_from_projection(text),
+                Err(error) => println!("map failed: {error}"),
+            }
+            CommandOutcome::Continue
+        }
+        "look" | "l" => {
             match session.look() {
                 Ok(text) => println!("{text}"),
                 Err(error) => println!("look failed: {error}"),
@@ -330,6 +357,8 @@ fn report_timed_process(
 fn print_help() {
     println!("commands:");
     println!("  look            request a projection from the World host");
+    println!("  status          whoami + look");
+    println!("  map             list Boundaries visible in the current Lens");
     println!("  sync            resynchronize subscription from current cursor");
     println!("  go <place>      submit a movement Action (village | forest)");
     println!("  harvest [id]    start timed harvest (unique Tree, or by Entity id)");
@@ -346,6 +375,57 @@ fn print_help() {
     println!("  strike <id>     attack a Creature once (same Boundary)");
     println!("  fight <id>      paced strikes (~1 tick apart) until gone or rejected");
     println!("  resolve <id>    resolve a previously submitted Action outcome");
-    println!("  help            show this help");
+    println!("  whoami          show player/observer ids (never the resume token)");
+    println!("  help [command]  show this help or one command");
     println!("  quit            disconnect the Client");
+}
+
+fn print_help_topic(topic: &str) {
+    match topic.to_ascii_lowercase().as_str() {
+        "go" => {
+            println!("go <village|forest>");
+            println!("  example: go forest");
+            println!("  rejects with stale revision if State moved; type look and retry");
+        }
+        "harvest" => {
+            println!("harvest [tree_id]");
+            println!("  example: harvest");
+            println!("  example: harvest 3");
+            println!("  if multiple Trees share your Boundary, id is required");
+        }
+        "look" | "status" | "map" | "whoami" => {
+            println!("{topic}: observation only; does not submit Actions");
+        }
+        "help" => print_help(),
+        other => println!("no detailed help for `{other}`; type `help`"),
+    }
+}
+
+fn print_map_from_projection(text: &str) {
+    let mut found = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("boundaries:") || trimmed.starts_with("boundary:") {
+            println!("{trimmed}");
+            found = true;
+            continue;
+        }
+        if found && (trimmed.starts_with('-') || trimmed.contains('↔') || trimmed.contains("<->"))
+        {
+            println!("{trimmed}");
+        }
+    }
+    if !found {
+        // Fallback: print lines that look like place names from Lens.
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.contains("village") || trimmed.contains("forest") {
+                println!("{trimmed}");
+                found = true;
+            }
+        }
+    }
+    if !found {
+        println!("no Boundary summary in Lens; try `look`");
+    }
 }

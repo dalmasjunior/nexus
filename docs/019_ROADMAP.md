@@ -3416,6 +3416,16 @@ This document establishes the implementation path for:
 
 ---
 
+# Public alpha work
+
+The constitutional horizons above remain the long-term product path. Separately, the repository is preparing an honest **public open-source alpha** (`v0.1.0-alpha.1`) that packages what already exists, fixes blocking correctness and local-security gaps, and makes the project approachable to strangers.
+
+- Baseline freeze: [`docs/releases/BASELINE_D984D9D.md`](releases/BASELINE_D984D9D.md) (`d984d9d69a82277c92e79384fd4752228d73a845`, 2026-07-16).
+- Engineering execution plan for that release lives outside the constitutional docs (maintainer working copy). It does **not** rewrite Horizon sequencing or accept ADR-0002 by itself.
+- Public alpha claims only capabilities proven at the tagged commit. Proposed topology (ADR-0002) and hosted public servers remain post-alpha tracks.
+
+---
+
 # Final Statement
 
 The vision of Nexus is vast.

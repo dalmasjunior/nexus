@@ -13,6 +13,7 @@ use nexus_testing::certification::{
     CorpusEvidence, InvariantResult, MigrationResult, ReplayHash, evaluate_invariant_gates,
     run_local_workspace_corpus,
 };
+use nexus_testing::evidence::{EvidenceResult, validate_evidence_bindings};
 use nexus_testing::invariants::InvariantRegistry;
 use nexus_testing::waivers::{WaiverRegistry, utc_today};
 use serde::Serialize;
@@ -33,6 +34,7 @@ struct CertReport {
     registry_schema_version: u32,
     waived_stages: Vec<String>,
     waivers: Vec<WaiverRow>,
+    evidence_results: Vec<EvidenceResult>,
     replay_hashes: Vec<ReplayHash>,
     migration_results: Vec<MigrationResult>,
     invariant_results: Vec<InvariantResult>,
@@ -62,6 +64,7 @@ struct EvidencePayload {
     registry_schema_version: u32,
     waived_stages: Vec<String>,
     waivers: Vec<WaiverRow>,
+    evidence_results: Vec<EvidenceResult>,
     replay_hashes: Vec<ReplayHash>,
     migration_results: Vec<MigrationResult>,
     invariant_results: Vec<InvariantResult>,
@@ -92,6 +95,8 @@ fn build_report() -> Result<CertReport, (u8, String)> {
         WaiverRegistry::load_default().map_err(|error| (1, format!("waivers: {error}")))?;
     let invariant_results = evaluate_invariant_gates(&registry, &waivers, &today)
         .map_err(|error| (1, format!("invariant gate failed: {error}")))?;
+    let evidence_results = validate_evidence_bindings(&registry.evidence_map())
+        .map_err(|error| (1, format!("evidence gate failed: {error}")))?;
 
     let corpus_dir = tempfile::tempdir().map_err(|error| (2, format!("tempdir: {error}")))?;
     let CorpusEvidence {
@@ -117,6 +122,7 @@ fn build_report() -> Result<CertReport, (u8, String)> {
         registry_schema_version: registry.schema_version,
         waived_stages,
         waivers: waiver_rows,
+        evidence_results,
         replay_hashes,
         migration_results,
         invariant_results,
@@ -137,6 +143,7 @@ fn build_report() -> Result<CertReport, (u8, String)> {
         registry_schema_version: evidence.registry_schema_version,
         waived_stages: evidence.waived_stages,
         waivers: evidence.waivers,
+        evidence_results: evidence.evidence_results,
         replay_hashes: evidence.replay_hashes,
         migration_results: evidence.migration_results,
         invariant_results: evidence.invariant_results,

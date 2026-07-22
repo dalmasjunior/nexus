@@ -10,12 +10,17 @@ use nexus_core::{ActionId, BoundaryId, EntityId, PlayerId, Revision};
 use nexus_domain::{Action, EntityKind, RECIPE_SHELTER_V1, ReputationStance, ScheduleKind};
 use tracing::{debug, info, warn};
 
-use crate::Runtime;
-use crate::result::ActionResult;
+use nexus_runtime::{ActionResult, Runtime};
 
 const GUILD_RECORD_LABEL: &str = "guild_record";
-const GATHERER_NAME: &str = "gatherer";
-const BUILDER_NAME: &str = "builder";
+/// Explicit Entity bindings for deterministic Controllers (ADR-0004).
+#[derive(Clone, Debug, Default)]
+pub struct AgentRoster {
+    /// Gatherer Entity identities.
+    pub gatherers: Vec<EntityId>,
+    /// Builder Entity identities.
+    pub builders: Vec<EntityId>,
+}
 
 /// Ephemeral gatherer FSM (not durable history).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -62,14 +67,26 @@ struct BuilderBrain {
 /// In-memory Agent Controllers for Horizon IV autonomy.
 #[derive(Default)]
 pub struct AgentController {
+    roster: AgentRoster,
     gatherer: GathererBrain,
     builder: BuilderBrain,
 }
 
 impl AgentController {
+    /// Builds a Controller with an explicit Entity roster.
+    #[must_use]
+    pub fn with_roster(roster: AgentRoster) -> Self {
+        Self {
+            roster,
+            ..Self::default()
+        }
+    }
+
     /// Runs one Controller decision pass after World Time advances.
     pub fn step(&mut self, runtime: &mut Runtime, active_players: &HashSet<PlayerId>) {
-        let Some(world_view) = snapshot(runtime, active_players) else {
+        let gatherer_id = self.roster.gatherers.first().copied();
+        let builder_id = self.roster.builders.first().copied();
+        let Some(world_view) = snapshot(runtime, active_players, gatherer_id, builder_id) else {
             return;
         };
 
@@ -84,7 +101,7 @@ impl AgentController {
             }
         }
 
-        let Some(world_view) = snapshot(runtime, active_players) else {
+        let Some(world_view) = snapshot(runtime, active_players, gatherer_id, builder_id) else {
             return;
         };
         if let Some(builder_id) = world_view.builder_id {
@@ -125,20 +142,15 @@ struct WorldView {
     human_controlled: HashSet<EntityId>,
 }
 
-fn snapshot(runtime: &Runtime, active_players: &HashSet<PlayerId>) -> Option<WorldView> {
+fn snapshot(
+    runtime: &Runtime,
+    active_players: &HashSet<PlayerId>,
+    gatherer_id: Option<EntityId>,
+    builder_id: Option<EntityId>,
+) -> Option<WorldView> {
     let state = runtime.state()?;
     let village_id = state.boundary_by_name("village")?.id;
     let forest_id = state.boundary_by_name("forest")?.id;
-    let gatherer_id = state
-        .entities
-        .values()
-        .find(|entity| entity.name.eq_ignore_ascii_case(GATHERER_NAME))
-        .map(|entity| entity.id);
-    let builder_id = state
-        .entities
-        .values()
-        .find(|entity| entity.name.eq_ignore_ascii_case(BUILDER_NAME))
-        .map(|entity| entity.id);
     let gatherer_boundary =
         gatherer_id.and_then(|id| state.entities.get(&id).map(|e| e.boundary_id));
     let builder_boundary = builder_id.and_then(|id| state.entities.get(&id).map(|e| e.boundary_id));
@@ -754,12 +766,12 @@ fn submit_guild_note(runtime: &mut Runtime, author_id: EntityId, subject_id: Ent
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Runtime;
     use nexus_events::{
         DomainEvent, EVENT_CRAFTING_PROCESS_COMPLETED, EVENT_DEBT_DEFAULTED,
         EVENT_EXCHANGE_COMPLETED, EVENT_OFFER_ACCEPTED, EVENT_PRIVATE_REPUTATION_NOTE_RECORDED,
         EVENT_RECIPE_KNOWLEDGE_ACQUIRED, EVENT_TREE_HARVESTED,
     };
+    use nexus_runtime::Runtime;
 
     #[test]
     #[allow(clippy::too_many_lines)]
@@ -767,10 +779,34 @@ mod tests {
         let mut runtime = Runtime::bootstrap_playable("h4", "traveler").expect("boot");
         runtime.ensure_builders_guild_policy().expect("guild");
         runtime.ensure_harvestable_trees(8).expect("trees");
-        runtime.ensure_gatherer().expect("gatherer");
-        runtime.ensure_builder().expect("builder");
+        runtime.ensure_named_traveler("gatherer").expect("gatherer");
+        runtime.ensure_named_traveler("builder").expect("builder");
 
-        let mut agents = AgentController::default();
+        let roster = AgentRoster {
+            gatherers: runtime
+                .state()
+                .map(|state| {
+                    state
+                        .entities
+                        .values()
+                        .filter(|e| e.name.eq_ignore_ascii_case("gatherer"))
+                        .map(|e| e.id)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            builders: runtime
+                .state()
+                .map(|state| {
+                    state
+                        .entities
+                        .values()
+                        .filter(|e| e.name.eq_ignore_ascii_case("builder"))
+                        .map(|e| e.id)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let mut agents = AgentController::with_roster(roster);
         let active = HashSet::new();
         let mut deferred_reject_logged = false;
 

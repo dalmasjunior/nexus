@@ -14,6 +14,7 @@ nexus-domain.workspace = true
 nexus-events.workspace = true
 nexus-protocol.workspace = true
 nexus-runtime.workspace = true
+living-world = { path = "../../apps/living-world" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2.workspace = true
@@ -23,6 +24,10 @@ toml = { workspace = true }
 [[bin]]
 name = "nexus-cert-report"
 path = "src/bin/cert_report.rs"
+
+[[bin]]
+name = "nexus-docs-check"
+path = "src/bin/nexus_docs_check.rs"
 
 [[bin]]
 name = "nexus-lwt"

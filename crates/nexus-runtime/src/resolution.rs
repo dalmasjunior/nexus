@@ -18,7 +18,8 @@ use nexus_domain::{
     shelter_quality_from_practice,
 };
 use nexus_events::{
-    AppendBatch, DomainEvent, EventJournal, EventRecord, EventStore, PersistedActionOutcome,
+    AppendBatch, ClientActionBinding, DomainEvent, EventJournal, EventRecord, EventStore,
+    PersistedActionOutcome,
 };
 use nexus_persistence::{SqliteEventJournal, StoredActionOutcome, StoredObserver};
 use tracing::{info, instrument};
@@ -40,6 +41,21 @@ pub struct Runtime {
     next_player_id: u64,
     next_persona_id: u64,
     action_results: HashMap<ActionId, ActionResult>,
+    /// Client Action binding to persist with the next commit/rejection.
+    pending_client_action: Option<PendingClientAction>,
+}
+
+/// Staged Client Action idempotency data (filled before `submit`).
+#[derive(Clone, Debug)]
+pub struct PendingClientAction {
+    /// Player subject.
+    pub player_id: PlayerId,
+    /// Client-chosen Action id.
+    pub client_action_id: u64,
+    /// Observer that submitted.
+    pub observer_id: ObserverId,
+    /// Hash of the Client Action payload.
+    pub payload_hash: [u8; 32],
 }
 
 impl Runtime {
@@ -60,6 +76,7 @@ impl Runtime {
             next_player_id: 1,
             next_persona_id: 1,
             action_results: HashMap::new(),
+            pending_client_action: None,
         }
     }
 
@@ -227,16 +244,6 @@ impl Runtime {
     /// Ensures a second village Traveler (`trader`) exists for teach/market playtests.
     pub fn ensure_village_trader(&mut self) -> NexusResult<()> {
         self.ensure_named_traveler("trader")
-    }
-
-    /// Ensures a Horizon IV gatherer Traveler exists in the village.
-    pub fn ensure_gatherer(&mut self) -> NexusResult<()> {
-        self.ensure_named_traveler("gatherer")
-    }
-
-    /// Ensures a Horizon IV builder Traveler exists in the village.
-    pub fn ensure_builder(&mut self) -> NexusResult<()> {
-        self.ensure_named_traveler("builder")
     }
 
     /// Ensures a named Traveler Entity exists (created in the village).
@@ -425,6 +432,7 @@ impl Runtime {
             next_player_id,
             next_persona_id,
             action_results,
+            pending_client_action: None,
         };
         runtime.recover_after_downtime(catch_up)?;
         Ok(runtime)
@@ -514,7 +522,65 @@ impl Runtime {
         let Some(journal) = &self.journal else {
             return Ok(None);
         };
-        journal.observer_action_outcome(observer_id, client_action_id)
+        journal.client_action_outcome_by_observer(observer_id, client_action_id)
+    }
+
+    fn persist_pending_client_outcome(
+        &mut self,
+        pending: &PendingClientAction,
+        result: &ActionResult,
+        action_id: ActionId,
+    ) -> NexusResult<()> {
+        let Some(journal) = self.journal.as_mut() else {
+            return Ok(());
+        };
+        let outcome = match result {
+            ActionResult::Accepted(_) | ActionResult::Duplicate(_) => StoredActionOutcome::Accepted,
+            ActionResult::Rejected { reason } => StoredActionOutcome::Rejected {
+                reason: reason.clone(),
+            },
+        };
+        let outcome_json = serde_json::to_string(&outcome).map_err(|error| {
+            NexusError::Persistence(format!("serialize client outcome: {error}"))
+        })?;
+        journal.persist_client_action_outcome(&ClientActionBinding {
+            player_id: pending.player_id.get(),
+            client_action_id: pending.client_action_id,
+            observer_id: pending.observer_id.get(),
+            payload_hash: pending.payload_hash,
+            internal_action_id: action_id.get(),
+            outcome_json,
+        })
+    }
+
+    /// Creates a durable session credential hash (ADR-0003).
+    pub fn create_session_credential(
+        &mut self,
+        role: &str,
+        subject_id: u64,
+        observer_id: Option<u64>,
+        token_hash: &[u8],
+    ) -> NexusResult<u64> {
+        let Some(journal) = self.journal.as_mut() else {
+            return Err(NexusError::Persistence(
+                "session credential requires durable journal".into(),
+            ));
+        };
+        journal.create_credential(role, subject_id, observer_id, token_hash)
+    }
+
+    /// Verifies a durable session credential hash (ADR-0003).
+    pub fn verify_session_credential(
+        &self,
+        role: &str,
+        subject_id: u64,
+        observer_id: Option<u64>,
+        token_hash: &[u8],
+    ) -> NexusResult<bool> {
+        let Some(journal) = &self.journal else {
+            return Ok(false);
+        };
+        journal.verify_credential(role, subject_id, observer_id, token_hash)
     }
 
     /// Persists a World-scoped Snapshot at the current Event position.
@@ -664,12 +730,30 @@ impl Runtime {
         rebuild_world(self.store.events())
     }
 
+    /// Stages a Client Action binding to persist with the next commit or rejection.
+    pub fn begin_client_action(&mut self, pending: PendingClientAction) {
+        self.pending_client_action = Some(pending);
+    }
+
+    /// Looks up a prior Client Action outcome for the Player key.
+    pub fn client_action_outcome(
+        &self,
+        player_id: PlayerId,
+        client_action_id: u64,
+    ) -> NexusResult<Option<(Vec<u8>, StoredActionOutcome)>> {
+        let Some(journal) = &self.journal else {
+            return Ok(None);
+        };
+        journal.client_action_outcome(player_id.get(), client_action_id)
+    }
+
     /// Submits an Action through Resolution.
     #[instrument(skip(self, action), fields(action_id = %action.action_id()))]
     pub fn submit(&mut self, action: Action) -> NexusResult<ActionResult> {
         let action_id = action.action_id();
         if let Some(existing) = self.lookup_action_result(action_id)? {
             info!(%action_id, "duplicate action short-circuited");
+            self.pending_client_action = None;
             return Ok(match existing {
                 ActionResult::Accepted(accepted) | ActionResult::Duplicate(accepted) => {
                     ActionResult::Duplicate(accepted)
@@ -683,6 +767,15 @@ impl Runtime {
         }
 
         let result = self.resolve(action)?;
+        if matches!(result, ActionResult::Rejected { .. }) {
+            if let Some(pending) = self.pending_client_action.take() {
+                self.persist_pending_client_outcome(&pending, &result, action_id)?;
+            }
+        } else if self.pending_client_action.is_some() {
+            // Accepted path should have consumed pending inside persist_and_apply.
+            // If not (e.g. memory-only runtime), drop it.
+            self.pending_client_action = None;
+        }
         self.action_results.insert(action_id, result.clone());
         Ok(result)
     }
@@ -2401,11 +2494,42 @@ impl Runtime {
         next_state: Option<WorldState>,
     ) -> NexusResult<()> {
         let expected = self.store.revision();
+        let client_action = self
+            .pending_client_action
+            .take()
+            .map(|pending| {
+                let outcome = outcomes
+                    .first()
+                    .map_or(StoredActionOutcome::Accepted, |o| match o {
+                        PersistedActionOutcome::Accepted { .. } => StoredActionOutcome::Accepted,
+                        PersistedActionOutcome::Rejected { reason, .. } => {
+                            StoredActionOutcome::Rejected {
+                                reason: reason.clone(),
+                            }
+                        }
+                    });
+                let outcome_json = serde_json::to_string(&outcome).map_err(|error| {
+                    NexusError::Persistence(format!("serialize client outcome: {error}"))
+                })?;
+                Ok(ClientActionBinding {
+                    player_id: pending.player_id.get(),
+                    client_action_id: pending.client_action_id,
+                    observer_id: pending.observer_id.get(),
+                    payload_hash: pending.payload_hash,
+                    internal_action_id: events
+                        .first()
+                        .map(|e| e.action_id.get())
+                        .unwrap_or_default(),
+                    outcome_json,
+                })
+            })
+            .transpose()?;
         let committed = if let Some(journal) = &mut self.journal {
             journal.append_batch(AppendBatch {
                 events: events.clone(),
                 action_outcomes: outcomes,
                 expected_stream_revision: Some(expected),
+                client_action,
             })?
         } else {
             let mut assigned = events;

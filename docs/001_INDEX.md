@@ -16,6 +16,14 @@
 
 Welcome to the official Nexus documentation.
 
+## Reading trails (start here)
+
+| Trail | Documents |
+|-------|-----------|
+| **5-minute** | [`../README.md`](../README.md) → [`QUICKSTART.md`](QUICKSTART.md) → [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md) |
+| **Contributor** | [`DEVELOPMENT.md`](DEVELOPMENT.md) → [`ARCHITECTURE_OVERVIEW.md`](ARCHITECTURE_OVERVIEW.md) → [`PROTOCOL.md`](PROTOCOL.md) → [`AGENTS.md`](../AGENTS.md) |
+| **Constitutional** | [`000_PHILOSOPHY.md`](000_PHILOSOPHY.md) → [`003_PRINCIPLES.md`](003_PRINCIPLES.md) → [`adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md`](adrs/ADR-0001_CANONICAL_EARST_SEMANTICS.md) → deeper `00x_*.md` |
+
 Nexus is a runtime for persistent emergent worlds.
 
 It provides the infrastructure required to simulate living worlds where identities emerge naturally, economies evolve organically, and stories are created by players instead of scripted by developers.

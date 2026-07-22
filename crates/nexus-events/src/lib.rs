@@ -9,7 +9,7 @@ mod journal;
 mod store;
 mod types;
 
-pub use journal::{AppendBatch, EventJournal, PersistedActionOutcome};
+pub use journal::{AppendBatch, ClientActionBinding, EventJournal, PersistedActionOutcome};
 pub use store::EventStore;
 pub use types::{
     DomainEvent, EVENT_ATTACK_RESOLVED, EVENT_CRAFTING_PROCESS_CANCELLED,
