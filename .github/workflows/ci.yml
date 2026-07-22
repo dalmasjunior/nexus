@@ -138,8 +138,9 @@ jobs:
         with:
           # Advisories temporarily omitted: cargo-deny ≤0.18.x cannot parse CVSS 4.0
           # entries in the current rustsec DB while MSRV is 1.85.1.
+          # `command-arguments` must follow `check` (not `arguments`, which precede it).
           command: check
-          arguments: licenses bans sources
+          command-arguments: licenses bans sources
 
   certification:
     name: Certification
